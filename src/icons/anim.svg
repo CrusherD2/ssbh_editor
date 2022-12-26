@@ -23,9 +23,9 @@
      borderopacity="1.0"
      inkscape:pageopacity="1"
      inkscape:pageshadow="2"
-     inkscape:zoom="32"
-     inkscape:cx="8.609375"
-     inkscape:cy="9.09375"
+     inkscape:zoom="45.254834"
+     inkscape:cx="15.445864"
+     inkscape:cy="8.5294756"
      inkscape:document-units="px"
      inkscape:current-layer="layer1"
      inkscape:document-rotation="0"
@@ -60,27 +60,26 @@
      id="layer1">
     <path
        style="fill:none;stroke:#ffffff;stroke-width:1.96018;stroke-linecap:butt;stroke-linejoin:miter;stroke-dasharray:none;stroke-opacity:1"
-       d="M 1,12 C 1,12 3.0218248,3.027107 7.5896255,8.5050763 10.856779,12.423234 12.596288,7.5571065 12.874233,7.060342"
+       d="M 2,12 C 2,10 4.8281504,1.7854236 7.5966213,6.9172427 10.604661,12.493143 13.5,8 13.5,6"
        id="path26558"
        sodipodi:nodetypes="csc" />
     <path
        sodipodi:type="star"
-       style="fill:#ffffff;stroke:#ffffff;stroke-width:1.5;stop-color:#000000"
-       id="path26656"
+       style="fill:#ffffff;fill-opacity:1;stroke:none;stroke-width:2;stop-color:#000000"
+       id="path2943"
        inkscape:flatsided="false"
        sodipodi:sides="3"
-       sodipodi:cx="9.1229401"
-       sodipodi:cy="2.9673231"
-       sodipodi:r1="2.2468266"
-       sodipodi:r2="1.1234134"
+       sodipodi:cx="7.53125"
+       sodipodi:cy="2.75"
+       sodipodi:r1="2.0721836"
+       sodipodi:r2="1.0360918"
        sodipodi:arg1="0.52359878"
        sodipodi:arg2="1.5707963"
        inkscape:rounded="0"
        inkscape:randomized="0"
-       d="m 11.068749,4.0907364 -1.9458089,1e-7 -1.945809,-1e-7 0.9729044,-1.68512 0.9729046,-1.68511998 0.9729049,1.68511988 z"
-       inkscape:transform-center-y="0.10455466"
-       transform="matrix(0.72039396,0.46927792,-0.38427364,0.6266754,8.2018981,-0.09174644)"
-       inkscape:transform-center-x="0.43169872" />
+       d="m 9.3258136,3.7860918 -1.7945636,0 -1.7945637,0 L 6.6339682,2.2319541 7.53125,0.67781639 8.4285318,2.2319541 Z"
+       inkscape:transform-center-y="-0.62392837"
+       transform="matrix(1.3930964,0,0,1.2868872,3.0082429,1.1277269)" />
   </g>
   <inkscape:templateinfo>
     <inkscape:name>default</inkscape:name>
