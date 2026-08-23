@@ -33,6 +33,11 @@ struct PerBone {
     indices: vec4<i32>
 };
 
+struct ModelTransform {
+    // World offset from the editor move tool.
+    transform: mat4x4<f32>
+};
+
 // TODO: Bind groups should be ordered by how frequently they change for performance.
 @group(0) @binding(0)
 var<uniform> camera: CameraTransforms;
@@ -42,6 +47,13 @@ var<uniform> world_transforms: WorldTransforms;
 
 @group(1) @binding(1)
 var<uniform> bone_colors: BoneColors;
+
+@group(1) @binding(2)
+var<uniform> model: ModelTransform;
+
+fn bone_world_transform(bone_index: i32) -> mat4x4<f32> {
+    return model.transform * world_transforms.transforms[bone_index];
+}
 
 // TODO: Just use instancing?
 @group(2) @binding(0)
@@ -53,7 +65,7 @@ fn vs_axes(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     if bone_index >= 0 && bone_index < 512 {
         let position = vec4(in.position.xyz, 1.0);
-        out.clip_position = camera.mvp_matrix * world_transforms.transforms[bone_index] * position;
+        out.clip_position = camera.mvp_matrix * bone_world_transform(bone_index) * position;
         out.position = vec4(in.position.xyz, 1.0);
         // Use the normal as the color.
         out.normal = vec4(in.position.xyz, 0.0);
@@ -67,7 +79,7 @@ fn vs_bone(in: VertexInput) -> VertexOutput {
     let bone_index = per_bone.indices.x;
     var out: VertexOutput;
     if bone_index >= 0 && bone_index < 512 {
-        var world_transform = world_transforms.transforms[per_bone.indices.x];
+        var world_transform = bone_world_transform(per_bone.indices.x);
         // Quick fix to disable bone scale for some skeletons like Kirby.
         world_transform[0] = vec4(normalize(world_transform[0].xyz), world_transform[0].w);
         world_transform[1] = vec4(normalize(world_transform[1].xyz), world_transform[1].w);
@@ -91,16 +103,17 @@ fn vs_joint(in: VertexInput) -> VertexOutput {
     let bone_index = per_bone.indices.x;
     var out: VertexOutput;
     if bone_index >= 0 && bone_index < 512 {
-        let bone_pos = world_transforms.transforms[bone_index] * vec4(0.0, 0.0, 0.0, 1.0);
+        let world_transform = bone_world_transform(bone_index);
+        let bone_pos = world_transform * vec4(0.0, 0.0, 0.0, 1.0);
 
         // Keep a constant size in pixels on screen.
         // Only scale the ends of the joint without affecting the height.
         let scale_factor = distance(bone_pos.xyz, camera.camera_pos.xyz) * 0.005;
         let position = vec4(in.position.xyz * vec3(scale_factor, 1.0, scale_factor), 1.0);
 
-        out.clip_position = camera.mvp_matrix * world_transforms.transforms[bone_index] * position;
+        out.clip_position = camera.mvp_matrix * world_transform * position;
         out.position = in.position;
-        out.normal = world_transforms.transforms[bone_index] * vec4(in.normal.xyz, 0.0);
+        out.normal = world_transform * vec4(in.normal.xyz, 0.0);
     }
     return out;
 }

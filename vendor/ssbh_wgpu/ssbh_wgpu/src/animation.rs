@@ -175,12 +175,39 @@ impl Visibility for (String, bool) {
 // Take a reference to the transforms to avoid repeating large allocations.
 // TODO: Separate module for skeletal animation?
 // TODO: Benchmarks for criterion.rs that test performance scaling with bone and constraint count.
+/// Maps a global playback `frame` onto this animation.
+/// When `should_loop` is true, shorter animations wrap independently
+/// instead of holding their last pose until the longest animation ends.
+pub fn sample_frame(frame: f32, final_frame_index: f32, should_loop: bool) -> f32 {
+    if !should_loop {
+        return frame;
+    }
+
+    let length = final_frame_index + 1.0;
+    if length <= 0.0 {
+        0.0
+    } else {
+        frame.rem_euclid(length)
+    }
+}
+
 pub fn animate_skel<'a>(
     result: &mut AnimationTransforms,
     skel: &SkelData,
     anims: impl Iterator<Item = &'a AnimData>,
     hlpb: Option<&HlpbData>,
     current_frame: f32,
+) {
+    animate_skel_looped(result, skel, anims, hlpb, current_frame, false);
+}
+
+pub fn animate_skel_looped<'a>(
+    result: &mut AnimationTransforms,
+    skel: &SkelData,
+    anims: impl Iterator<Item = &'a AnimData>,
+    hlpb: Option<&HlpbData>,
+    current_frame: f32,
+    should_loop: bool,
 ) {
     // TODO: Avoid allocating here?
     // TODO: Just take the bones or groups directly?
@@ -204,7 +231,11 @@ pub fn animate_skel<'a>(
 
     // TODO: Is it faster to use a separate array for animation info?
     for anim in anims {
-        apply_transforms(&mut bones, anim, current_frame);
+        apply_transforms(
+            &mut bones,
+            anim,
+            sample_frame(current_frame, anim.final_frame_index, should_loop),
+        );
     }
 
     animate_skel_inner(result, &mut bones, &skel.bones, hlpb);

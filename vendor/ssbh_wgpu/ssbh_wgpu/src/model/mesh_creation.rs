@@ -98,8 +98,20 @@ impl<'a> RenderMeshSharedData<'a> {
 
         let swing_render_data = SwingRenderData::new(device, &world_transforms);
 
-        let bone_render_data =
-            self.create_bone_render_data(device, &animation_transforms, &world_transforms);
+        let skeleton_model_transform_buffer = device.create_buffer_from_data(
+            "Skeleton Model Transform Buffer",
+            &[crate::shader::skeleton::ModelTransform {
+                transform: glam::Mat4::IDENTITY,
+            }],
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+
+        let bone_render_data = self.create_bone_render_data(
+            device,
+            &animation_transforms,
+            &world_transforms,
+            &skeleton_model_transform_buffer,
+        );
 
         let mesh_buffers = TransformBuffers {
             skinning_transforms: skinning_transforms_buffer,
@@ -153,6 +165,7 @@ impl<'a> RenderMeshSharedData<'a> {
             swing_render_data,
             per_model_bind_group,
             per_model_buffer,
+            skeleton_model_transform_buffer,
             per_model_light_set_index,
             model_transform: glam::Mat4::IDENTITY,
             bone_names,
@@ -194,6 +207,7 @@ impl<'a> RenderMeshSharedData<'a> {
         device: &wgpu::Device,
         animation_transforms: &AnimationTransforms,
         world_transforms: &wgpu::Buffer,
+        model_transform: &wgpu::Buffer,
     ) -> BoneRenderData {
         let bone_colors = bone_colors_buffer(device, self.skel, self.hlpb);
 
@@ -208,8 +222,9 @@ impl<'a> RenderMeshSharedData<'a> {
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
 
-        let bone_data = bone_bind_group1(device, world_transforms, &bone_colors);
-        let joint_data = bone_bind_group1(device, &joint_world_transforms, &bone_colors);
+        let bone_data = bone_bind_group1(device, world_transforms, &bone_colors, model_transform);
+        let joint_data =
+            bone_bind_group1(device, &joint_world_transforms, &bone_colors, model_transform);
         let bone_bind_groups = bone_bind_groups(device, self.skel);
 
         BoneRenderData {
@@ -571,12 +586,14 @@ fn bone_bind_group1(
     device: &wgpu::Device,
     world_transforms: &wgpu::Buffer,
     bone_colors: &wgpu::Buffer,
+    model_transform: &wgpu::Buffer,
 ) -> crate::shader::skeleton::bind_groups::BindGroup1 {
     crate::shader::skeleton::bind_groups::BindGroup1::from_bindings(
         device,
         crate::shader::skeleton::bind_groups::BindGroupLayout1 {
             world_transforms: world_transforms.as_entire_buffer_binding(),
             bone_colors: bone_colors.as_entire_buffer_binding(),
+            model: model_transform.as_entire_buffer_binding(),
         },
     )
 }

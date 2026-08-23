@@ -238,6 +238,7 @@ fn render_animation_sequence(
         render_state
             .renderer
             .update_current_frame(queue, app.animation_state.current_frame);
+        app.animate_viewport_camera(render_state, queue, width as f32, height as f32, 1.0);
         app.animate_models(queue, render_state);
 
         let frame = render_screenshot(device, queue, render_state, width, height, surface_format);

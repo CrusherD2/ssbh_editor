@@ -4,9 +4,7 @@ use crate::{
     model_folder::find_anim_folders,
     widgets::EyeCheckBox,
 };
-use egui::{
-    CollapsingHeader, Label, RichText, TextWrapMode, Ui, collapsing_header::CollapsingState,
-};
+use egui::{CollapsingHeader, Ui, collapsing_header::CollapsingState};
 
 pub fn anim_list(app: &mut SsbhApp, ui: &mut Ui) {
     let mut folder_to_add = None;
@@ -197,25 +195,34 @@ fn anim_combo_box(
     let response = egui::ComboBox::from_id_salt(id)
         .width(200.0)
         .selected_text(name)
+        // Keep the popup open while expanding/collapsing folders.
+        // Close it when an animation is chosen, or when clicking outside.
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
             // Iterate in decreasing order of affinity with the model folder.
-            for (folder_index, folder) in anim_folders.iter().rev() {
-                ui.add(
-                    Label::new(RichText::new(folder_display_name(folder)).heading())
-                        .wrap_mode(TextWrapMode::Extend),
-                );
+            for (i, (folder_index, folder)) in anim_folders.iter().rev().enumerate() {
+                egui::CollapsingHeader::new(folder_display_name(folder))
+                    .id_salt(id.with(("folder", *folder_index)))
+                    .default_open(i == 0)
+                    .show(ui, |ui| {
+                        for (anim_index, (name, _)) in folder.model.anims.iter().enumerate() {
+                            let available_anim = AnimationIndex {
+                                folder_index: *folder_index,
+                                anim_index,
+                            };
 
-                for (anim_index, (name, _)) in folder.model.anims.iter().enumerate() {
-                    let available_anim = AnimationIndex {
-                        folder_index: *folder_index,
-                        anim_index,
-                    };
-
-                    // Return true if any animation is selected.
-                    changed |= ui
-                        .selectable_value(&mut anim_slot.animation, Some(available_anim), name)
-                        .changed();
-                }
+                            let anim_response = ui.selectable_value(
+                                &mut anim_slot.animation,
+                                Some(available_anim),
+                                name,
+                            );
+                            // Return true if any animation is selected.
+                            changed |= anim_response.changed();
+                            if anim_response.clicked() {
+                                ui.close_kind(egui::UiKind::Menu);
+                            }
+                        }
+                    });
             }
         });
 

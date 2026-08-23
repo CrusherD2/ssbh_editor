@@ -93,7 +93,7 @@ impl SsbhApp {
         }
     }
 
-    fn animate_viewport_camera(
+    pub(crate) fn animate_viewport_camera(
         &mut self,
         render_state: &mut RenderState,
         queue: &wgpu::Queue,
@@ -104,7 +104,11 @@ impl SsbhApp {
         if let Some(anim) = &render_state.camera_anim
             && let Some(values) = animate_camera(
                 anim,
-                self.animation_state.current_frame,
+                ssbh_wgpu::animation::sample_frame(
+                    self.animation_state.current_frame,
+                    anim.final_frame_index,
+                    self.animation_state.should_loop,
+                ),
                 self.camera_state.values.fov_y_radians,
                 self.camera_state.values.near_clip,
                 self.camera_state.values.far_clip,
@@ -170,6 +174,7 @@ impl SsbhApp {
                 },
                 &render_state.shared_data,
                 self.animation_state.current_frame,
+                self.animation_state.should_loop,
             );
         }
     }

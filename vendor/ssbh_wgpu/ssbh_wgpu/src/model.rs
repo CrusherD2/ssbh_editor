@@ -1,5 +1,8 @@
 use crate::{
-    animation::{animate_materials, animate_skel, animate_visibility, AnimationTransforms},
+    animation::{
+        animate_materials, animate_skel_looped, animate_visibility, sample_frame,
+        AnimationTransforms,
+    },
     bone_rendering::*,
     shape::IndexedMeshBuffers,
     swing::SwingPrc,
@@ -45,6 +48,7 @@ pub struct RenderModel {
     per_model_bind_group: crate::shader::model::bind_groups::BindGroup1,
     // Stored so the per-model world transform can be updated after creation.
     per_model_buffer: wgpu::Buffer,
+    skeleton_model_transform_buffer: wgpu::Buffer,
     per_model_light_set_index: glam::UVec4,
     model_transform: glam::Mat4,
 
@@ -155,6 +159,11 @@ impl RenderModel {
             0,
             bytemuck::cast_slice(&[per_model]),
         );
+        queue.write_buffer(
+            &self.skeleton_model_transform_buffer,
+            0,
+            bytemuck::cast_slice(&[crate::shader::skeleton::ModelTransform { transform }]),
+        );
     }
 }
 
@@ -241,6 +250,7 @@ impl RenderModel {
         hlpb: Option<&HlpbData>,
         shared_data: &SharedRenderData,
         current_frame: f32,
+        should_loop: bool,
     ) {
         // Update the buffers associated with each skel.
         // This avoids updating per mesh object and allocating new buffers.
@@ -248,21 +258,23 @@ impl RenderModel {
 
         // TODO: Restructure this to iterate the animations only once?
         for anim in anims.clone() {
+            let frame = sample_frame(current_frame, anim.final_frame_index, should_loop);
             // Assume final_frame_index is set to the length of the longest track.
-            animate_visibility(anim, current_frame, &mut self.meshes);
+            animate_visibility(anim, frame, &mut self.meshes);
 
             if let Some(matl) = matl {
-                self.update_material_uniforms(anim, current_frame, matl, shared_data, queue);
+                self.update_material_uniforms(anim, frame, matl, shared_data, queue);
             }
         }
 
         if let Some(skel) = skel {
-            animate_skel(
+            animate_skel_looped(
                 &mut self.animation_transforms,
                 skel,
                 anims,
                 hlpb,
                 current_frame,
+                should_loop,
             );
 
             queue.write_data(
@@ -644,7 +656,7 @@ impl RenderModel {
                 .get(i)
                 .unwrap_or(&glam::Mat4::IDENTITY);
 
-            (name, transform)
+            (name, self.model_transform * transform)
         })
     }
 

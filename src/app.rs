@@ -515,6 +515,9 @@ impl SsbhApp {
         // Reloaded models should have their animations applied.
         // This includes if the animation playback is paused.
         self.animation_state.should_update_animations = true;
+        // Re-read an imported camera animation so reload picks up file changes
+        // and reapplies it after render models are rebuilt.
+        self.render_actions.push_back(RenderAction::UpdateCamera);
     }
 
     pub fn clear_workspace(&mut self) {

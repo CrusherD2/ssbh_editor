@@ -481,6 +481,7 @@ impl State {
                     self.models[i].1.find_hlpb(),
                     &self.shared_data,
                     self.current_frame,
+                    true,
                 );
             }
 
