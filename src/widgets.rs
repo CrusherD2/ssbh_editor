@@ -1,11 +1,17 @@
 use egui::{
-    AsIdSalt, NumExt, Response, Sense, TextStyle, Ui, Widget, WidgetInfo, WidgetText, WidgetType,
-    epaint, pos2, vec2,
+    AsIdSalt, NumExt, PointerButton, Response, Sense, TextStyle, Ui, Widget, WidgetInfo,
+    WidgetText, WidgetType, epaint, pos2, vec2,
 };
 use ssbh_data::skel_data::SkelData;
+use std::cell::Cell;
 
 mod dragslider;
 pub use dragslider::DragSlider;
+
+thread_local! {
+    // Visibility state to paint onto other rows while the mouse is held.
+    static VISIBILITY_DRAG_TARGET: Cell<Option<bool>> = const { Cell::new(None) };
+}
 
 pub struct EyeCheckBox<'a> {
     checked: &'a mut bool,
@@ -38,12 +44,45 @@ impl<'a> Widget for EyeCheckBox<'a> {
         let mut desired_size = total_extra + text.size();
         desired_size = desired_size.at_least(spacing.interact_size);
         desired_size.y = desired_size.y.max(icon_width);
-        let (rect, mut response) = ui.allocate_exact_size(desired_size, Sense::click());
+        let (rect, mut response) = ui.allocate_exact_size(desired_size, Sense::click_and_drag());
 
-        if response.clicked() {
+        let (primary_pressed, primary_down, pointer_pos) = ui.input(|input| {
+            (
+                input.pointer.button_pressed(PointerButton::Primary),
+                input.pointer.button_down(PointerButton::Primary),
+                input.pointer.latest_pos(),
+            )
+        });
+        let pointer_over = pointer_pos.map(|pos| rect.contains(pos)).unwrap_or(false);
+
+        let mut toggled = false;
+        if primary_pressed && pointer_over {
+            // Toggle on press so a click works, and remember the result for drag-painting.
             *checked = !*checked;
+            toggled = true;
+            VISIBILITY_DRAG_TARGET.with(|state| state.set(Some(*checked)));
+        } else if primary_down && pointer_over {
+            if let Some(target) = VISIBILITY_DRAG_TARGET.with(|state| state.get()) {
+                if *checked != target {
+                    *checked = target;
+                    toggled = true;
+                }
+            }
+        } else if response.has_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter))
+        {
+            *checked = !*checked;
+            toggled = true;
+        }
+
+        if !primary_down {
+            VISIBILITY_DRAG_TARGET.with(|state| state.set(None));
+        }
+
+        if toggled {
             response.mark_changed();
         }
+
         response.widget_info(|| {
             WidgetInfo::selected(WidgetType::Checkbox, true, *checked, text.text())
         });

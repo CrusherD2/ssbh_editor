@@ -129,6 +129,25 @@ impl SsbhApp {
         }
     }
 
+    pub fn prepare_capture_view(
+        &mut self,
+        render_state: &mut RenderState,
+        queue: &wgpu::Queue,
+        width: f32,
+        height: f32,
+    ) {
+        self.animate_viewport_camera(render_state, queue, width, height, 1.0);
+        update_camera(
+            queue,
+            &mut render_state.renderer,
+            &mut self.camera_state,
+            width,
+            height,
+            1.0,
+        );
+        self.animate_models(queue, render_state);
+    }
+
     pub fn animate_models(&mut self, queue: &wgpu::Queue, render_state: &mut RenderState) {
         for ((render_model, model), model_animations) in render_state
             .render_models

@@ -1,6 +1,28 @@
-use crate::{RenderState, app::SsbhApp};
+use crate::{
+    RenderState,
+    app::SsbhApp,
+    clipboard::{copy_gif_to_clipboard, copy_image_file_to_clipboard},
+};
+use std::{
+    fs::File,
+    io::BufWriter,
+    path::PathBuf,
+};
+
 use futures::executor::block_on;
-use log::error;
+use image::{
+    codecs::gif::{GifEncoder, Repeat},
+    Delay,
+};
+use log::{error, info};
+
+/// Encode two animation frames per captured GIF frame (30 FPS instead of 60).
+const GIF_FRAME_STEP: f32 = 2.0;
+const GIF_FRAME_DELAY_MS: u32 = 33;
+/// GifEncoder speed: 1 is slowest/best quality, 30 is fastest. 10 is a good tradeoff.
+const GIF_ENCODER_SPEED: i32 = 10;
+/// Encode a few frames per UI tick so recording finishes faster without freezing.
+const GIF_FRAMES_PER_TICK: u32 = 2;
 
 pub fn render_screenshot(
     device: &wgpu::Device,
@@ -141,18 +163,30 @@ fn read_buffer_to_image(
     buffer
 }
 
-pub fn render_animation_to_gif(
+pub fn render_screenshot_at_resolution(
     app: &mut SsbhApp,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     render_state: &mut RenderState,
     width: u32,
     height: u32,
-    file: std::path::PathBuf,
     surface_format: wgpu::TextureFormat,
-) {
-    // TODO: Rendering modifies the app, so this needs to be on the UI thread for now.
-    let images = render_animation_sequence(
+) -> image::ImageBuffer<image::Rgba<u8>, Vec<u8>> {
+    app.prepare_capture_view(render_state, queue, width as f32, height as f32);
+    render_screenshot(device, queue, render_state, width, height, surface_format)
+}
+
+pub fn save_screenshot_to_clipboard(
+    app: &mut SsbhApp,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    render_state: &mut RenderState,
+    width: u32,
+    height: u32,
+    surface_format: wgpu::TextureFormat,
+    output_path: std::path::PathBuf,
+) -> Result<(), String> {
+    let image = render_screenshot_at_resolution(
         app,
         device,
         queue,
@@ -162,16 +196,191 @@ pub fn render_animation_to_gif(
         surface_format,
     );
 
-    // TODO: Add progress indication.
-    std::thread::spawn(move || match std::fs::File::create(&file) {
-        Ok(file_out) => {
-            let mut encoder = image::codecs::gif::GifEncoder::new(file_out);
-            if let Err(e) = encoder.encode_frames(images.into_iter().map(image::Frame::new)) {
-                error!("Error saving GIF to {file:?}: {e}");
-            }
+    image
+        .save(&output_path)
+        .map_err(|e| format!("Error saving temporary screenshot to {output_path:?}: {e}"))?;
+
+    copy_image_file_to_clipboard(&output_path, &image)?;
+
+    render_state.update_clear_color(app.preferences.viewport_color);
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GifRecordingTick {
+    InProgress,
+    Complete,
+}
+
+pub struct GifRecordingState {
+    output_path: PathBuf,
+    width: u32,
+    height: u32,
+    surface_format: wgpu::TextureFormat,
+    copy_to_clipboard: bool,
+    saved_frame: f32,
+    saved_is_playing: bool,
+    final_frame: f32,
+    next_frame: f32,
+    total_frames: u32,
+    frames_completed: u32,
+    encoder: GifEncoder<BufWriter<File>>,
+    frame_delay: Delay,
+    frame_step: f32,
+}
+
+impl GifRecordingState {
+    pub fn new(
+        app: &mut SsbhApp,
+        render_state: &RenderState,
+        output_path: PathBuf,
+        width: u32,
+        height: u32,
+        surface_format: wgpu::TextureFormat,
+        copy_to_clipboard: bool,
+    ) -> Result<Self, String> {
+        let final_frame = app.max_final_frame_index(render_state);
+        if final_frame <= 0.0 {
+            return Err("No animation loaded to record as a GIF.".into());
         }
-        Err(e) => error!("Error creating file {file:?}: {e}"),
-    });
+
+        let file = File::create(&output_path)
+            .map_err(|e| format!("Error creating file {output_path:?}: {e}"))?;
+        let mut encoder = GifEncoder::new_with_speed(BufWriter::new(file), GIF_ENCODER_SPEED);
+        encoder
+            .set_repeat(Repeat::Infinite)
+            .map_err(|e| format!("Error configuring GIF encoder: {e}"))?;
+        let total_frames = (final_frame / GIF_FRAME_STEP).floor() as u32 + 1;
+        let saved_is_playing = app.animation_state.is_playing;
+        app.animation_state.is_playing = false;
+
+        Ok(Self {
+            output_path,
+            width,
+            height,
+            surface_format,
+            copy_to_clipboard,
+            saved_frame: app.animation_state.current_frame,
+            saved_is_playing,
+            final_frame,
+            next_frame: 0.0,
+            total_frames,
+            frames_completed: 0,
+            encoder,
+            frame_delay: Delay::from_numer_denom_ms(GIF_FRAME_DELAY_MS, 1),
+            frame_step: GIF_FRAME_STEP,
+        })
+    }
+
+    pub fn progress(&self) -> (u32, u32) {
+        (self.frames_completed, self.total_frames)
+    }
+
+    pub fn tick(
+        &mut self,
+        app: &mut SsbhApp,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        render_state: &mut RenderState,
+    ) -> Result<GifRecordingTick, String> {
+        if self.next_frame > self.final_frame {
+            return Ok(GifRecordingTick::Complete);
+        }
+
+        for _ in 0..GIF_FRAMES_PER_TICK {
+            if self.next_frame > self.final_frame {
+                break;
+            }
+
+            app.animation_state.current_frame = self.next_frame;
+            app.animation_state.should_update_animations = true;
+
+            render_state
+                .renderer
+                .update_current_frame(queue, self.next_frame);
+
+            let rgba = render_screenshot_at_resolution(
+                app,
+                device,
+                queue,
+                render_state,
+                self.width,
+                self.height,
+                self.surface_format,
+            );
+
+            let frame = image::Frame::from_parts(rgba, 0, 0, self.frame_delay);
+            self.encoder
+                .encode_frame(frame)
+                .map_err(|e| format!("Error encoding GIF frame: {e}"))?;
+
+            self.frames_completed += 1;
+            self.next_frame += self.frame_step;
+        }
+
+        if self.next_frame > self.final_frame {
+            Ok(GifRecordingTick::Complete)
+        } else {
+            Ok(GifRecordingTick::InProgress)
+        }
+    }
+
+    pub fn copies_to_clipboard(&self) -> bool {
+        self.copy_to_clipboard
+    }
+
+    pub fn finish(
+        self,
+        app: &mut SsbhApp,
+        render_state: &mut RenderState,
+    ) -> Result<(), String> {
+        app.animation_state.current_frame = self.saved_frame;
+        app.animation_state.is_playing = self.saved_is_playing;
+        app.animation_state.should_update_animations = true;
+        render_state.update_clear_color(app.preferences.viewport_color);
+
+        drop(self.encoder);
+
+        if self.copy_to_clipboard {
+            copy_gif_to_clipboard(&self.output_path)?;
+        } else {
+            info!("GIF saved to {:?}", self.output_path);
+        }
+
+        Ok(())
+    }
+
+    pub fn cancel(
+        self,
+        app: &mut SsbhApp,
+        render_state: &mut RenderState,
+    ) {
+        app.animation_state.current_frame = self.saved_frame;
+        app.animation_state.is_playing = self.saved_is_playing;
+        app.animation_state.should_update_animations = true;
+        render_state.update_clear_color(app.preferences.viewport_color);
+        let _ = std::fs::remove_file(&self.output_path);
+    }
+}
+
+pub fn render_animation_to_gif(
+    app: &mut SsbhApp,
+    render_state: &RenderState,
+    output_path: PathBuf,
+    width: u32,
+    height: u32,
+    surface_format: wgpu::TextureFormat,
+    copy_to_clipboard: bool,
+) -> Result<GifRecordingState, String> {
+    GifRecordingState::new(
+        app,
+        render_state,
+        output_path,
+        width,
+        height,
+        surface_format,
+        copy_to_clipboard,
+    )
 }
 
 pub fn render_animation_to_image_sequence(
@@ -241,7 +450,15 @@ fn render_animation_sequence(
         app.animate_viewport_camera(render_state, queue, width as f32, height as f32, 1.0);
         app.animate_models(queue, render_state);
 
-        let frame = render_screenshot(device, queue, render_state, width, height, surface_format);
+        let frame = render_screenshot_at_resolution(
+            app,
+            device,
+            queue,
+            render_state,
+            width,
+            height,
+            surface_format,
+        );
         frames.push(frame);
 
         app.animation_state.current_frame += 1.0;

@@ -3,7 +3,7 @@ use crate::{
     SwingState, Thumbnail,
     app::{
         anim_list::anim_list,
-        animation_bar::display_animation_bar,
+        animation_bar::{AnimationBarAction, display_animation_bar},
         file_list::show_folder_files,
         icon::{error_icon, warning_icon},
         menu::menu_bar,
@@ -12,7 +12,14 @@ use crate::{
         swing_list::swing_list,
         window::*,
     },
-    capture::{render_animation_to_gif, render_animation_to_image_sequence, render_screenshot},
+    capture::{
+        render_animation_to_gif, render_animation_to_image_sequence, render_screenshot,
+        save_screenshot_to_clipboard, GifRecordingState, GifRecordingTick,
+    },
+    clipboard::{
+        TempCaptureStorage, CLIPBOARD_CAPTURE_HEIGHT, CLIPBOARD_CAPTURE_WIDTH,
+        GIF_CAPTURE_HEIGHT, GIF_CAPTURE_WIDTH,
+    },
     editors::{
         Editor,
         matl::{matl_editor, preset_editor},
@@ -124,6 +131,11 @@ pub struct SsbhApp {
     pub screenshot_to_render: Option<PathBuf>,
     pub animation_gif_to_render: Option<PathBuf>,
     pub animation_image_sequence_to_render: Option<PathBuf>,
+    pub clipboard_screenshot_pending: bool,
+    pub clipboard_gif_pending: bool,
+    pub gif_recording: Option<GifRecordingState>,
+    pub capture_notification: Option<CaptureNotification>,
+    pub temp_capture_storage: TempCaptureStorage,
     pub screenshot_settings: ScreenshotSettings,
 
     pub material_presets: Vec<MatlEntryData>,
@@ -619,6 +631,14 @@ impl SsbhApp {
         }
 
         if width > 0.0 && height > 0.0 {
+            self.process_capture_requests(
+                ui.ctx(),
+                device,
+                queue,
+                render_state,
+                wgpu_state.target_format,
+            );
+
             self.refresh_render_state(device, queue, render_state, width, height, 1.0);
 
             // Cache previous dimensions since we don't have a resize event handler.
@@ -652,22 +672,22 @@ impl SsbhApp {
         );
         ui.painter().add(cb);
 
-        // TODO: Run these on another thread?
-        // TODO: Avoid clone?
-        // TODO: This will be cleaner if the main renderer isn't mutated?
-        if let Some(file) = self.animation_gif_to_render.clone() {
-            render_animation_to_gif(
+        if let Some(file) = self.animation_gif_to_render.take() {
+            match render_animation_to_gif(
                 self,
-                device,
-                queue,
                 render_state,
+                file,
                 width as u32,
                 height as u32,
-                file,
                 wgpu_state.target_format,
-            );
-            self.animation_gif_to_render = None;
-            render_state.update_clear_color(self.preferences.viewport_color);
+                false,
+            ) {
+                Ok(recording) => {
+                    self.gif_recording = Some(recording);
+                    ui.ctx().request_repaint();
+                }
+                Err(e) => error!("{e}"),
+            }
         }
 
         if let Some(file) = self.animation_image_sequence_to_render.clone() {
@@ -792,6 +812,106 @@ impl SsbhApp {
             &mut self.ui_state.move_tool.spacing,
             &mut self.models,
         );
+
+        if let Some(recording) = &self.gif_recording {
+            let (completed, total) = recording.progress();
+            gif_recording_window(ctx, completed, total);
+        }
+
+        if let Some(notification) = &self.capture_notification {
+            if notification.expired(ctx) {
+                self.capture_notification = None;
+            } else {
+                capture_notification_toast(ctx, &notification.message);
+            }
+        }
+    }
+
+    fn process_capture_requests(
+        &mut self,
+        ctx: &Context,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        render_state: &mut RenderState,
+        surface_format: wgpu::TextureFormat,
+    ) {
+        if self.clipboard_screenshot_pending {
+            self.clipboard_screenshot_pending = false;
+            let file = self.temp_capture_storage.next_path("png");
+            match save_screenshot_to_clipboard(
+                self,
+                device,
+                queue,
+                render_state,
+                CLIPBOARD_CAPTURE_WIDTH,
+                CLIPBOARD_CAPTURE_HEIGHT,
+                surface_format,
+                file,
+            ) {
+                Ok(()) => {
+                    self.capture_notification =
+                        Some(CaptureNotification::new(ctx, "Screenshot copied to clipboard"));
+                }
+                Err(e) => {
+                    error!("{e}");
+                    self.capture_notification = Some(CaptureNotification::new(ctx, e));
+                }
+            }
+            self.animation_state.should_update_animations = true;
+        }
+
+        if self.clipboard_gif_pending && self.gif_recording.is_none() {
+            self.clipboard_gif_pending = false;
+            let file = self.temp_capture_storage.next_path("gif");
+            match render_animation_to_gif(
+                self,
+                render_state,
+                file,
+                GIF_CAPTURE_WIDTH,
+                GIF_CAPTURE_HEIGHT,
+                surface_format,
+                true,
+            ) {
+                Ok(recording) => {
+                    self.gif_recording = Some(recording);
+                    ctx.request_repaint();
+                }
+                Err(e) => {
+                    error!("{e}");
+                    self.capture_notification = Some(CaptureNotification::new(ctx, e));
+                }
+            }
+        }
+
+        if self.gif_recording.is_some() {
+            let mut recording = self.gif_recording.take().unwrap();
+            match recording.tick(self, device, queue, render_state) {
+                Ok(GifRecordingTick::InProgress) => {
+                    self.gif_recording = Some(recording);
+                    ctx.request_repaint();
+                }
+                Ok(GifRecordingTick::Complete) => {
+                    let copy_to_clipboard = recording.copies_to_clipboard();
+                    match recording.finish(self, render_state) {
+                        Ok(()) => {
+                            if copy_to_clipboard {
+                                self.capture_notification =
+                                    Some(CaptureNotification::new(ctx, "GIF copied to clipboard"));
+                            }
+                        }
+                        Err(e) => {
+                            error!("{e}");
+                            self.capture_notification = Some(CaptureNotification::new(ctx, e));
+                        }
+                    }
+                }
+                Err(e) => {
+                    error!("{e}");
+                    recording.cancel(self, render_state);
+                    self.capture_notification = Some(CaptureNotification::new(ctx, e));
+                }
+            }
+        }
     }
 
     fn file_editors(&mut self, ctx: &Context, render_state: &mut RenderState) -> bool {
@@ -1154,7 +1274,21 @@ impl SsbhApp {
     fn bottom_panel(&mut self, ui: &mut Ui, render_state: &mut RenderState) {
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let final_frame_index = self.max_final_frame_index(render_state);
-            display_animation_bar(ui, &mut self.animation_state, final_frame_index);
+            if let Some(action) = display_animation_bar(
+                ui,
+                &mut self.animation_state,
+                final_frame_index,
+                self.gif_recording.is_some(),
+            ) {
+                match action {
+                    AnimationBarAction::ScreenshotToClipboard => {
+                        self.clipboard_screenshot_pending = true;
+                    }
+                    AnimationBarAction::RecordGifToClipboard => {
+                        self.clipboard_gif_pending = true;
+                    }
+                }
+            }
 
             // The next layout needs to be min since it's nested inside a centered layout.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {

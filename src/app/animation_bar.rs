@@ -2,14 +2,43 @@ use egui::{Button, DragValue, Ui};
 
 use crate::AnimationState;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimationBarAction {
+    ScreenshotToClipboard,
+    RecordGifToClipboard,
+}
+
 pub fn display_animation_bar(
     ui: &mut Ui,
     animation_state: &mut AnimationState,
     final_frame_index: f32,
-) {
+    is_recording_gif: bool,
+) -> Option<AnimationBarAction> {
+    let mut action = None;
+
     // TODO: Find a better layout for this.
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
+            if ui
+                .button("Screenshot")
+                .on_hover_text("Capture the viewport at 2K (2560x1440) and copy it to the clipboard.")
+                .clicked()
+            {
+                action = Some(AnimationBarAction::ScreenshotToClipboard);
+            }
+
+            if ui
+                .add_enabled(!is_recording_gif, Button::new("Record GIF"))
+                .on_hover_text(
+                    "Record the full animation at HD (1920x1080) as a GIF and copy it to the clipboard.",
+                )
+                .clicked()
+            {
+                action = Some(AnimationBarAction::RecordGifToClipboard);
+            }
+
+            ui.separator();
+
             ui.label("Speed");
             ui.add(
                 DragValue::new(&mut animation_state.playback_speed)
@@ -105,4 +134,6 @@ pub fn display_animation_bar(
             ui.label(format!("/ {final_frame_index}"));
         });
     });
+
+    action
 }

@@ -102,7 +102,7 @@ fn get_latest_release() -> Option<Release> {
     let _guard = rt.enter();
     rt.block_on(
         octocrab::instance()
-            .repos("ScanMountGoat", "ssbh_editor")
+            .repos("CrusherD2", "ssbh_editor")
             .releases()
             .get_latest(),
     )
@@ -126,7 +126,7 @@ fn get_release_notes(current_tag: &str, new_tag: &str) -> Option<String> {
 }
 
 fn get_changelog() -> reqwest::Result<String> {
-    let url = "https://raw.githubusercontent.com/ScanMountGoat/ssbh_editor/main/CHANGELOG.md";
+    let url = "https://raw.githubusercontent.com/CrusherD2/ssbh_editor/main/CHANGELOG.md";
     reqwest::blocking::get(url)?.text()
 }
 

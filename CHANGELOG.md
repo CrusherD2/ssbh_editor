@@ -4,8 +4,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## unreleased
+
+## 0.11.2 - 2026-08-23
+### Added
+* Added Screenshot and Record GIF buttons to the animation bar. Screenshots copy a 2K viewport image to the clipboard. GIFs record the full animation at 1080p and copy to the clipboard.
+* Added a progress window for GIF recording and toast notifications when a screenshot or GIF is copied.
+
 ### Changed
-* Improved performance when the Shader Finder window is open.
+* Update notifications now check CrusherD2/ssbh_editor instead of the upstream repository.
+
+### Fixed
+* Fixed mesh visibility eyes so a single click toggles one mesh and click-and-drag still hides or shows many at once.
 
 ## 0.11.1 - 2026-06-30
 ### Added

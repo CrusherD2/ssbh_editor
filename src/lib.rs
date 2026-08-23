@@ -26,6 +26,7 @@ use wuff::decompress_woff2;
 
 pub mod app;
 pub mod capture;
+pub mod clipboard;
 pub mod editors;
 pub mod log;
 pub mod material;

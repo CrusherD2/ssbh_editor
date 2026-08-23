@@ -23,7 +23,7 @@ pub fn new_release_window(
                     env!("CARGO_PKG_VERSION")
                 ));
                 ui.label("Download the new version from here:");
-                let release_link = "https://github.com/ScanMountGoat/ssbh_editor/releases";
+                let release_link = "https://github.com/CrusherD2/ssbh_editor/releases";
                 if ui.hyperlink(release_link).clicked()
                     && let Err(e) = open::that(release_link)
                 {
