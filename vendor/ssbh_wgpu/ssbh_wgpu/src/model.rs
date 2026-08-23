@@ -150,11 +150,11 @@ impl RenderModel {
             light_set_index: self.per_model_light_set_index,
             model_transform: transform,
         };
-
-        // Match the storage buffer encoding used when creating the buffer.
-        let mut bytes = encase::StorageBuffer::new(Vec::new());
-        bytes.write(&per_model).unwrap();
-        queue.write_buffer(&self.per_model_buffer, 0, &bytes.into_inner());
+        queue.write_buffer(
+            &self.per_model_buffer,
+            0,
+            bytemuck::cast_slice(&[per_model]),
+        );
     }
 }
 
@@ -374,7 +374,7 @@ impl RenderModel {
             bone_buffers,
             render_pass,
             camera_bind_group,
-            &bone_pipelines.joint_pipeline,
+            &bone_pipelines.joint_silhouette_pipeline,
         );
 
         // Draw the bones after to cover up the geometry at the ends of the joints.
@@ -382,7 +382,7 @@ impl RenderModel {
             bone_buffers,
             render_pass,
             camera_bind_group,
-            &bone_pipelines.bone_pipeline,
+            &bone_pipelines.bone_silhouette_pipeline,
         );
     }
 
@@ -492,9 +492,9 @@ impl RenderModel {
                 bind_group2,
             );
 
-            self.set_mesh_buffers(render_pass, mesh);
-
-            render_pass.draw_indexed(0..mesh.vertex_index_count as u32, 0, 0..1);
+            if self.set_mesh_buffers(render_pass, mesh).is_some() {
+                render_pass.draw_indexed(0..mesh.vertex_index_count as u32, 0, 0..1);
+            }
         }
     }
 
@@ -648,19 +648,29 @@ impl RenderModel {
         })
     }
 
-    fn set_mesh_buffers<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>, mesh: &RenderMesh) {
+    fn set_mesh_buffers<'a>(
+        &'a self,
+        render_pass: &mut wgpu::RenderPass<'a>,
+        mesh: &RenderMesh,
+    ) -> Option<()> {
+        // TODO: report error for empty meshes?
         render_pass.set_vertex_buffer(
             0,
-            mesh.access.buffer0.slice(&self.mesh_buffers.vertex_buffer0),
+            mesh.access
+                .buffer0
+                .slice(&self.mesh_buffers.vertex_buffer0)?,
         );
         render_pass.set_vertex_buffer(
             1,
-            mesh.access.buffer1.slice(&self.mesh_buffers.vertex_buffer1),
+            mesh.access
+                .buffer1
+                .slice(&self.mesh_buffers.vertex_buffer1)?,
         );
         render_pass.set_index_buffer(
-            mesh.access.indices.slice(&self.mesh_buffers.index_buffer),
+            mesh.access.indices.slice(&self.mesh_buffers.index_buffer)?,
             wgpu::IndexFormat::Uint32,
         );
+        Some(())
     }
 
     pub(crate) fn draw_meshes_depth<'a>(
@@ -679,9 +689,7 @@ impl RenderModel {
             .filter(|m| m.is_visible && m.meshex_flags.cast_shadow)
         {
             // Prevent potential validation error from empty meshes.
-            if mesh.vertex_index_count > 0 {
-                self.set_mesh_buffers(render_pass, mesh);
-
+            if mesh.vertex_index_count > 0 && self.set_mesh_buffers(render_pass, mesh).is_some() {
                 render_pass.draw_indexed(0..mesh.vertex_index_count as u32, 0, 0..1);
             }
         }

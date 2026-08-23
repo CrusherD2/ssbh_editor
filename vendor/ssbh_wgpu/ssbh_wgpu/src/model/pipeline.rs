@@ -1,6 +1,6 @@
 use ssbh_data::matl_data::{BlendFactor, BlendStateData, MatlEntryData};
 
-use crate::renderer::{INVERTED_STENCIL_MASK_STATE, MSAA_SAMPLE_COUNT, RGBA_COLOR_FORMAT};
+use crate::renderer::{MSAA_SAMPLE_COUNT, RGBA_COLOR_FORMAT};
 
 // Create some helper structs to simplify the function signatures.
 pub struct PipelineData {
@@ -90,16 +90,14 @@ pub fn pipeline(
                 wgpu::VertexStepMode::Vertex,
             ),
         ),
-        fragment: Some(wgpu::FragmentState {
-            module: &pipeline_data.shader,
-            entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::ColorTargetState {
+        fragment: Some(crate::shader::model::fragment_state(
+            &pipeline_data.shader,
+            &crate::shader::model::fs_main_entry([Some(wgpu::ColorTargetState {
                 format: pipeline_key.surface_format,
                 blend: pipeline_key.blend,
                 write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        }),
+            })]),
+        )),
         // TODO: RasterizerState settings.
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
@@ -121,7 +119,7 @@ pub fn pipeline(
             alpha_to_coverage_enabled: pipeline_key.alpha_to_coverage_enabled,
             ..Default::default()
         },
-        multiview: None,
+        multiview_mask: None,
         cache: None,
     })
 }
@@ -133,10 +131,10 @@ pub fn depth_pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
     let render_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
         bind_group_layouts: &[
-            &crate::shader::model::bind_groups::BindGroup0::get_bind_group_layout(device),
-            &crate::shader::model::bind_groups::BindGroup1::get_bind_group_layout(device),
+            Some(&crate::shader::model::bind_groups::BindGroup0::get_bind_group_layout(device)),
+            Some(&crate::shader::model::bind_groups::BindGroup1::get_bind_group_layout(device)),
         ],
-        push_constant_ranges: &[],
+        immediate_size: 0,
     });
 
     // TODO: Some of these values should come from wgsl_to_wgpu
@@ -155,7 +153,7 @@ pub fn depth_pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: Some(depth_stencil_state(true, true)),
         multisample: wgpu::MultisampleState::default(),
-        multiview: None,
+        multiview_mask: None,
         cache: None,
     })
 }
@@ -208,16 +206,14 @@ pub fn silhouette_pipeline(
                 wgpu::VertexStepMode::Vertex,
             ),
         ),
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_solid"),
-            targets: &[Some(surface_format.into())],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        }),
+        fragment: Some(crate::shader::model::fragment_state(
+            &module,
+            &crate::shader::model::fs_solid_entry([Some(surface_format.into())]),
+        )),
         primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: Some(INVERTED_STENCIL_MASK_STATE),
+        depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
-        multiview: None,
+        multiview_mask: None,
         cache: None,
     })
 }
@@ -236,12 +232,10 @@ pub fn wireframe_pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
                 wgpu::VertexStepMode::Vertex,
             ),
         ),
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_solid"),
-            targets: &[Some(RGBA_COLOR_FORMAT.into())],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        }),
+        fragment: Some(crate::shader::model::fragment_state(
+            &module,
+            &crate::shader::model::fs_solid_entry([Some(RGBA_COLOR_FORMAT.into())]),
+        )),
         primitive: wgpu::PrimitiveState {
             polygon_mode: wgpu::PolygonMode::Line,
             ..Default::default()
@@ -251,7 +245,7 @@ pub fn wireframe_pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
             count: MSAA_SAMPLE_COUNT,
             ..Default::default()
         },
-        multiview: None,
+        multiview_mask: None,
         cache: None,
     })
 }
@@ -297,7 +291,7 @@ pub fn model_pipeline_from_entry(
             count: MSAA_SAMPLE_COUNT,
             ..Default::default()
         },
-        multiview: None,
+        multiview_mask: None,
         cache: None,
     })
 }
@@ -306,11 +300,11 @@ pub fn model_pipeline_from_entry(
 pub fn depth_stencil_state(depth_write: bool, depth_test: bool) -> wgpu::DepthStencilState {
     wgpu::DepthStencilState {
         format: crate::renderer::DEPTH_FORMAT,
-        depth_write_enabled: depth_write,
+        depth_write_enabled: Some(depth_write),
         depth_compare: if depth_test {
-            wgpu::CompareFunction::LessEqual
+            Some(wgpu::CompareFunction::LessEqual)
         } else {
-            wgpu::CompareFunction::Always
+            Some(wgpu::CompareFunction::Always)
         },
         stencil: wgpu::StencilState::default(),
         bias: wgpu::DepthBiasState::default(),
@@ -334,12 +328,10 @@ pub fn uv_pipeline(
                 wgpu::VertexStepMode::Vertex,
             ),
         ),
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_uv"),
-            targets: &[Some(surface_format.into())],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        }),
+        fragment: Some(crate::shader::model::fragment_state(
+            &module,
+            &crate::shader::model::fs_uv_entry([Some(surface_format.into())]),
+        )),
         primitive: wgpu::PrimitiveState {
             // Use wireframe rendering to show UV edges.
             polygon_mode: wgpu::PolygonMode::Line,
@@ -347,7 +339,7 @@ pub fn uv_pipeline(
         },
         depth_stencil: Some(depth_stencil_state(true, true)),
         multisample: wgpu::MultisampleState::default(),
-        multiview: None,
+        multiview_mask: None,
         cache: None,
     })
 }

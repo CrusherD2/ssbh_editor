@@ -182,12 +182,10 @@ impl<'a> RenderMeshSharedData<'a> {
             "PerModel",
             &[crate::shader::model::PerModel {
                 light_set_index,
-                // Models start at the origin and can be moved in ssbh_editor.
                 model_transform: glam::Mat4::IDENTITY,
             }],
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
-
         (buffer, light_set_index)
     }
 
@@ -649,8 +647,12 @@ impl BufferAccess {
         })
     }
 
-    pub fn slice<'a>(&self, buffer: &'a wgpu::Buffer) -> wgpu::BufferSlice<'a> {
-        buffer.slice(self.start..self.start + self.size)
+    pub fn slice<'a>(&self, buffer: &'a wgpu::Buffer) -> Option<wgpu::BufferSlice<'a>> {
+        if self.size > 0 {
+            Some(buffer.slice(self.start..self.start + self.size))
+        } else {
+            None
+        }
     }
 }
 

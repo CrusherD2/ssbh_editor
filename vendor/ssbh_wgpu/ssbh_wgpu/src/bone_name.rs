@@ -24,7 +24,7 @@ struct BoneText {
 impl BoneNameRenderer {
     /// Initializes the renderer from the given `font_bytes` or tries to use system fonts if `None`.
     /// The `surface_format` is used by the final render pass and should match the main window surface.
-    /// [wgpu::TextureFormat::Bgra8Unorm] or [wgpu::TextureFormat::Bgra8Srgb] have the best compatibility.
+    /// [wgpu::TextureFormat::Bgra8Unorm] or [wgpu::TextureFormat::Bgra8UnormSrgb] have the best compatibility.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -157,7 +157,13 @@ impl BoneNameRenderer {
             Some(width as f32),
             Some(height as f32),
         );
-        buffer.set_text(&mut self.font_system, text, &Attrs::new(), Shaping::Advanced);
+        buffer.set_text(
+            &mut self.font_system,
+            text,
+            &Attrs::new(),
+            Shaping::Advanced,
+            None,
+        );
         buffer.shape_until_scroll(&mut self.font_system, false);
 
         let position = transform * glam::vec4(0.0, 0.0, 0.0, 1.0);

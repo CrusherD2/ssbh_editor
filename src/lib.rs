@@ -1,9 +1,9 @@
 use ::log::error;
 use app::{RenderAction, RenderModelAction, StageLightingState};
 use egui::{
+    Color32, CornerRadius, FontFamily, FontId, FontTweak, Stroke, TextStyle, Visuals,
     ecolor::linear_f32_from_gamma_u8,
     style::{WidgetVisuals, Widgets},
-    Color32, CornerRadius, FontFamily, FontId, FontTweak, Stroke, TextStyle, Visuals,
 };
 use model_folder::ModelFolderState;
 use nutexb::NutexbFile;
@@ -13,15 +13,16 @@ use rfd::FileDialog;
 use serde::{Deserialize, Serialize};
 use ssbh_data::prelude::*;
 use ssbh_wgpu::{
-    swing::SwingPrc, BoneNameRenderer, ModelRenderOptions, RenderModel, RenderSettings,
-    SharedRenderData, SkinningSettings, SsbhRenderer,
+    BoneNameRenderer, ModelRenderOptions, RenderModel, RenderSettings, SharedRenderData,
+    SkinningSettings, SsbhRenderer, swing::SwingPrc,
 };
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 use thumbnail::Thumbnail;
+use wuff::decompress_woff2;
 
 pub mod app;
 pub mod capture;
@@ -37,7 +38,8 @@ pub mod update;
 pub mod validation;
 pub mod widgets;
 
-pub static FONT_BYTES: &[u8] = include_bytes!("fonts/NotoSansSC-Regular.otf");
+pub static FONT_BYTES: LazyLock<Vec<u8>> =
+    LazyLock::new(|| decompress_woff2(include_bytes!("fonts/NotoSansSC-Regular.woff2")).unwrap());
 
 type FileResult<T> = Option<T>;
 
@@ -71,6 +73,9 @@ pub struct CameraState {
 
     // TODO: Where to put this?
     pub mvp_matrix: glam::Mat4,
+
+    pub is_mouse_primary_drag: bool,
+    pub is_mouse_secondary_drag: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -89,6 +94,8 @@ impl Default for CameraState {
             values: CameraValues::default(),
             anim_path: None,
             mvp_matrix: glam::Mat4::IDENTITY,
+            is_mouse_primary_drag: false,
+            is_mouse_secondary_drag: false,
         }
     }
 }
@@ -286,14 +293,15 @@ impl RenderState {
                 }
             }
             RenderModelAction::SelectMesh {
-                index,
+                model_index: index,
                 mesh_object_name,
                 mesh_object_subindex,
             } => {
-                if let Some(render_mesh) = self.render_models[index]
-                    .meshes
-                    .iter_mut()
-                    .find(|m| m.name == mesh_object_name && m.subindex == mesh_object_subindex)
+                if let Some(render_model) = self.render_models.get_mut(index)
+                    && let Some(render_mesh) = render_model
+                        .meshes
+                        .iter_mut()
+                        .find(|m| m.name == mesh_object_name && m.subindex == mesh_object_subindex)
                 {
                     render_mesh.is_selected = true;
                 }
@@ -565,36 +573,31 @@ pub fn checkerboard_texture(
 pub fn default_fonts() -> egui::FontDefinitions {
     // The default fonts don't support Japanese or Chinese characters.
     // These languages are required to display some user mods correctly.
+    let emoji = decompress_woff2(include_bytes!("fonts/emoji.woff2")).unwrap();
+    let noto_emoji = decompress_woff2(include_bytes!("fonts/NotoEmoji-Regular.woff2")).unwrap();
     egui::FontDefinitions {
         font_data: BTreeMap::from([
             (
                 "noto".to_owned(),
-                Arc::new(egui::FontData::from_static(FONT_BYTES)),
+                Arc::new(egui::FontData::from_owned(FONT_BYTES.clone())),
             ),
             (
                 "noto-emoji".to_owned(),
-                Arc::new(
-                    egui::FontData::from_static(include_bytes!("fonts/NotoEmoji-Regular.ttf"))
-                        .tweak(FontTweak {
-                            scale: 0.81,           // make it smaller
-                            y_offset_factor: -0.2, // move it up
-                            y_offset: 0.0,
-                            baseline_offset_factor: 0.0,
-                        }),
-                ),
+                Arc::new(egui::FontData::from_owned(noto_emoji).tweak(FontTweak {
+                    scale: 0.81,           // make it smaller
+                    y_offset_factor: -0.2, // move it up
+                    y_offset: 0.0,
+                    ..Default::default()
+                })),
             ),
             (
                 "emoji".to_owned(),
-                Arc::new(
-                    egui::FontData::from_static(include_bytes!("fonts/emoji.ttf")).tweak(
-                        FontTweak {
-                            scale: 1.0,           // make it smaller
-                            y_offset_factor: 0.0, // move it down slightly
-                            y_offset: 2.0,
-                            baseline_offset_factor: 0.0,
-                        },
-                    ),
-                ),
+                Arc::new(egui::FontData::from_owned(emoji).tweak(FontTweak {
+                    scale: 1.0,           // make it smaller
+                    y_offset_factor: 0.0, // move it down slightly
+                    y_offset: 2.0,
+                    ..Default::default()
+                })),
             ),
         ]),
         families: BTreeMap::from([
@@ -645,8 +648,8 @@ pub fn widgets_dark() -> Widgets {
         noninteractive: WidgetVisuals {
             weak_bg_fill: Color32::from_gray(27),
             bg_fill: Color32::from_gray(27),
-            bg_stroke: Stroke::new(1.0, Color32::from_gray(60)), // separators, indentation lines, windows outlines
-            fg_stroke: Stroke::new(1.0, TEXT_COLOR_DARK),        // normal text color
+            bg_stroke: Stroke::new(1.0f32, Color32::from_gray(60)), // separators, indentation lines, windows outlines
+            fg_stroke: Stroke::new(1.0f32, TEXT_COLOR_DARK),        // normal text color
             corner_radius: CornerRadius::same(2),
             expansion: 0.0,
         },
@@ -654,31 +657,31 @@ pub fn widgets_dark() -> Widgets {
             weak_bg_fill: Color32::from_gray(60), // button background
             bg_fill: Color32::from_gray(60),      // checkbox background
             bg_stroke: Default::default(),
-            fg_stroke: Stroke::new(1.0, TEXT_COLOR_DARK), // button text
+            fg_stroke: Stroke::new(1.0f32, TEXT_COLOR_DARK), // button text
             corner_radius: CornerRadius::same(2),
             expansion: 0.0,
         },
         hovered: WidgetVisuals {
             weak_bg_fill: Color32::from_gray(70),
             bg_fill: Color32::from_gray(70),
-            bg_stroke: Stroke::new(1.0, Color32::from_gray(150)), // e.g. hover over window edge or button
-            fg_stroke: Stroke::new(1.5, Color32::from_gray(255)),
+            bg_stroke: Stroke::new(1.0f32, Color32::from_gray(150)), // e.g. hover over window edge or button
+            fg_stroke: Stroke::new(1.5f32, Color32::from_gray(255)),
             corner_radius: CornerRadius::same(3),
             expansion: 1.0,
         },
         active: WidgetVisuals {
             weak_bg_fill: Color32::from_gray(55),
             bg_fill: Color32::from_gray(55),
-            bg_stroke: Stroke::new(1.0, Color32::from_gray(255)),
-            fg_stroke: Stroke::new(2.0, Color32::from_gray(255)),
+            bg_stroke: Stroke::new(1.0f32, Color32::from_gray(255)),
+            fg_stroke: Stroke::new(2.0f32, Color32::from_gray(255)),
             corner_radius: CornerRadius::same(2),
             expansion: 1.0,
         },
         open: WidgetVisuals {
             weak_bg_fill: Color32::from_gray(27),
             bg_fill: Color32::from_gray(27),
-            bg_stroke: Stroke::new(1.0, Color32::from_gray(60)),
-            fg_stroke: Stroke::new(1.0, TEXT_COLOR_DARK),
+            bg_stroke: Stroke::new(1.0f32, Color32::from_gray(60)),
+            fg_stroke: Stroke::new(1.0f32, TEXT_COLOR_DARK),
             corner_radius: CornerRadius::same(2),
             expansion: 0.0,
         },
@@ -691,8 +694,8 @@ pub fn widgets_light() -> Widgets {
         noninteractive: WidgetVisuals {
             weak_bg_fill: Color32::from_gray(248),
             bg_fill: Color32::from_gray(248),
-            bg_stroke: Stroke::new(1.0, Color32::from_gray(190)), // separators, indentation lines, windows outlines
-            fg_stroke: Stroke::new(1.0, TEXT_COLOR_LIGHT),        // normal text color
+            bg_stroke: Stroke::new(1.0f32, Color32::from_gray(190)), // separators, indentation lines, windows outlines
+            fg_stroke: Stroke::new(1.0f32, TEXT_COLOR_LIGHT),        // normal text color
             corner_radius: CornerRadius::same(2),
             expansion: 0.0,
         },
@@ -700,31 +703,31 @@ pub fn widgets_light() -> Widgets {
             weak_bg_fill: Color32::from_gray(230), // button background
             bg_fill: Color32::from_gray(230),      // checkbox background
             bg_stroke: Default::default(),
-            fg_stroke: Stroke::new(1.0, TEXT_COLOR_LIGHT), // button text
+            fg_stroke: Stroke::new(1.0f32, TEXT_COLOR_LIGHT), // button text
             corner_radius: CornerRadius::same(2),
             expansion: 0.0,
         },
         hovered: WidgetVisuals {
             weak_bg_fill: Color32::from_gray(220),
             bg_fill: Color32::from_gray(220),
-            bg_stroke: Stroke::new(1.0, Color32::from_gray(105)), // e.g. hover over window edge or button
-            fg_stroke: Stroke::new(1.5, Color32::BLACK),
+            bg_stroke: Stroke::new(1.0f32, Color32::from_gray(105)), // e.g. hover over window edge or button
+            fg_stroke: Stroke::new(1.5f32, Color32::BLACK),
             corner_radius: CornerRadius::same(3),
             expansion: 1.0,
         },
         active: WidgetVisuals {
             weak_bg_fill: Color32::from_gray(165),
             bg_fill: Color32::from_gray(165),
-            bg_stroke: Stroke::new(1.0, Color32::BLACK),
-            fg_stroke: Stroke::new(2.0, Color32::BLACK),
+            bg_stroke: Stroke::new(1.0f32, Color32::BLACK),
+            fg_stroke: Stroke::new(2.0f32, Color32::BLACK),
             corner_radius: CornerRadius::same(2),
             expansion: 1.0,
         },
         open: WidgetVisuals {
             weak_bg_fill: Color32::from_gray(220),
             bg_fill: Color32::from_gray(220),
-            bg_stroke: Stroke::new(1.0, Color32::from_gray(160)),
-            fg_stroke: Stroke::new(1.0, TEXT_COLOR_LIGHT),
+            bg_stroke: Stroke::new(1.0f32, Color32::from_gray(160)),
+            fg_stroke: Stroke::new(1.0f32, TEXT_COLOR_LIGHT),
             corner_radius: CornerRadius::same(2),
             expansion: 0.0,
         },
@@ -751,8 +754,15 @@ fn hide_expressions(render_model: &mut RenderModel) {
         "appeal",
         "attack",
         "blink",
+        "bodybig",
         "bound",
         "breath",
+        "brow2",
+        "brow2flip",
+        "brow3",
+        "brow4",
+        "brow5",
+        "brow5flip",
         "camerahit",
         "capture",
         "catch",
@@ -760,7 +770,13 @@ fn hide_expressions(render_model: &mut RenderModel) {
         "damage",
         "down",
         "escape",
+        "eye2",
+        "eye3",
+        "eye4",
         "fall",
+        "facencenter",
+        "facencenterflip",
+        "facenflip",
         "final",
         "flip",
         "fura",
@@ -768,11 +784,14 @@ fn hide_expressions(render_model: &mut RenderModel) {
         "harf",
         "heavy",
         "hot",
+        "largemouth",
         "laugh",
+        "mouthb",
         "open_mouth",
         "ottotto",
         "ouch",
         "pattern",
+        "pattrn_eye",
         "result",
         "result",
         "smalleye",
@@ -780,10 +799,20 @@ fn hide_expressions(render_model: &mut RenderModel) {
         "steppose",
         "swell",
         "talk",
+        "thirdeye_v",
+        "throw",
         "voice",
     ];
 
-    let default_patterns = ["openblink", "belly_low", "facen"];
+    let default_patterns = [
+        "belly_low",
+        "brow1",
+        "eye1",
+        "facen_",
+        "hanamayu",
+        "openblink",
+        "thirdeye_non",
+    ];
 
     for mesh in &mut render_model.meshes {
         let name = &mesh.name.to_lowercase();

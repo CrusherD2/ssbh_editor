@@ -1,17 +1,11 @@
 use egui::{
-    epaint, pos2, vec2, NumExt, PointerButton, Response, Sense, TextStyle, Ui, Widget, WidgetInfo,
-    WidgetText, WidgetType,
+    AsIdSalt, NumExt, Response, Sense, TextStyle, Ui, Widget, WidgetInfo, WidgetText, WidgetType,
+    epaint, pos2, vec2,
 };
 use ssbh_data::skel_data::SkelData;
-use std::cell::Cell;
 
 mod dragslider;
 pub use dragslider::DragSlider;
-
-thread_local! {
-    // The visibility state to apply while dragging across multiple rows.
-    static VISIBILITY_DRAG_TARGET: Cell<Option<bool>> = const { Cell::new(None) };
-}
 
 pub struct EyeCheckBox<'a> {
     checked: &'a mut bool,
@@ -33,14 +27,6 @@ impl<'a> Widget for EyeCheckBox<'a> {
 
         ui.spacing_mut().icon_width = 18.0;
 
-        let (primary_pressed, primary_down, pointer_pos) = ui.input(|input| {
-            (
-                input.pointer.button_pressed(PointerButton::Primary),
-                input.pointer.button_down(PointerButton::Primary),
-                input.pointer.hover_pos(),
-            )
-        });
-
         let spacing = &ui.spacing();
         let icon_width = spacing.icon_width;
         let icon_spacing = ui.spacing().icon_spacing;
@@ -52,42 +38,12 @@ impl<'a> Widget for EyeCheckBox<'a> {
         let mut desired_size = total_extra + text.size();
         desired_size = desired_size.at_least(spacing.interact_size);
         desired_size.y = desired_size.y.max(icon_width);
-        let (rect, mut response) = ui.allocate_exact_size(desired_size, Sense::click_and_drag());
+        let (rect, mut response) = ui.allocate_exact_size(desired_size, Sense::click());
 
-        let mut toggled = false;
-        let pointer_over = pointer_pos.map(|pos| rect.contains(pos)).unwrap_or(false);
-
-        if primary_pressed && pointer_over {
-            // Toggle on press. This makes a plain click feel responsive and
-            // records the target state so a click-and-drag can paint many rows.
+        if response.clicked() {
             *checked = !*checked;
-            toggled = true;
-            VISIBILITY_DRAG_TARGET.with(|state| state.set(Some(*checked)));
-        } else if primary_down && pointer_over {
-            // Dragging over additional rows applies the same target state.
-            if let Some(target) = VISIBILITY_DRAG_TARGET.with(|state| state.get()) {
-                if *checked != target {
-                    *checked = target;
-                    toggled = true;
-                }
-            }
-        } else if response.has_focus()
-            && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter))
-        {
-            // Keyboard activation when the checkbox is focused.
-            *checked = !*checked;
-            toggled = true;
-        }
-
-        // Clear the shared drag state once the primary button is released.
-        if !primary_down {
-            VISIBILITY_DRAG_TARGET.with(|state| state.set(None));
-        }
-
-        if toggled {
             response.mark_changed();
         }
-
         response.widget_info(|| {
             WidgetInfo::selected(WidgetType::Checkbox, true, *checked, text.text())
         });
@@ -124,7 +80,7 @@ fn eye_open_icon(ui: &Ui, rect: egui::Rect, visuals: &egui::style::WidgetVisuals
         .paint_at(ui, rect);
 }
 
-pub fn enum_combo_box<V>(ui: &mut egui::Ui, id_source: impl std::hash::Hash, value: &mut V) -> bool
+pub fn enum_combo_box<V>(ui: &mut egui::Ui, id_source: impl AsIdSalt, value: &mut V) -> bool
 where
     V: PartialEq + strum::IntoEnumIterator + ToString,
 {
@@ -146,7 +102,7 @@ where
 pub fn bone_combo_box(
     ui: &mut egui::Ui,
     bone_name: &mut String,
-    id: impl std::hash::Hash,
+    id: impl AsIdSalt,
     skel: Option<&SkelData>,
     extra_names: &[&str],
 ) -> bool {

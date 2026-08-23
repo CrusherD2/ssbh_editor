@@ -1,6 +1,6 @@
 use egui::{
-    text::CCursor, text_edit::TextEditState, text_selection::CCursorRange, CursorIcon, Id, Key,
-    Rect, Response, Sense, Stroke, TextEdit, TextStyle, Ui, Vec2, Widget, WidgetText,
+    AsIdSalt, CursorIcon, Id, Key, Rect, Response, Sense, Stroke, TextEdit, TextStyle, Ui, Vec2,
+    Widget, WidgetText, text::CCursor, text_edit::TextEditState, text_selection::CCursorRange,
 };
 
 /// A combined slider and text edit that fills up like an [egui::ProgressBar].
@@ -13,7 +13,7 @@ pub struct DragSlider<'a> {
 }
 
 impl<'a> DragSlider<'a> {
-    pub fn new(id_source: impl std::hash::Hash, value: &'a mut f32) -> Self {
+    pub fn new(id_source: impl AsIdSalt, value: &'a mut f32) -> Self {
         DragSlider {
             id: Id::new(id_source),
             value,
@@ -47,7 +47,7 @@ impl<'a> Widget for DragSlider<'a> {
 
         // Switch from a slider to a text edit on click.
         // Return to using a slider if the text edit loses focus.
-        let response = if ui.memory(|m| m.has_focus(kb_edit_id)) {
+        if ui.memory(|m| m.has_focus(kb_edit_id)) {
             // Show the full precision while editing the text.
             let mut value_text = ui.memory_mut(|m| {
                 m.data
@@ -146,9 +146,7 @@ impl<'a> Widget for DragSlider<'a> {
                 ui.painter().galley(text_pos, text, visuals.text_color());
             }
             response
-        };
-
-        response
+        }
     }
 }
 
@@ -161,5 +159,5 @@ fn select_all_text(ui: &mut Ui, kb_edit_id: Id) {
         secondary: CCursor::new(0),
         h_pos: None,
     }));
-    TextEdit::store_state(ui.ctx(), kb_edit_id, state);
+    TextEdit::store_state(ui, kb_edit_id, state);
 }

@@ -1,44 +1,45 @@
-use self::{
-    animation_bar::display_animation_bar, file_list::show_folder_files, menu::menu_bar,
-    rendering::calculate_mvp, window::*,
-};
 use crate::{
-    app::{anim_list::anim_list, shortcut::format_shortcut, swing_list::swing_list},
+    AnimationIndex, AnimationSlot, AnimationState, CameraState, FileResult, RenderState,
+    SwingState, Thumbnail,
+    app::{
+        anim_list::anim_list,
+        animation_bar::display_animation_bar,
+        file_list::show_folder_files,
+        icon::{error_icon, warning_icon},
+        menu::menu_bar,
+        rendering::calculate_mvp,
+        shortcut::format_shortcut,
+        swing_list::swing_list,
+        window::*,
+    },
     capture::{render_animation_to_gif, render_animation_to_image_sequence, render_screenshot},
     editors::{
-        adj::{add_missing_adj_entries, adj_editor},
-        anim::anim_editor,
-        hlpb::hlpb_editor,
+        Editor,
         matl::{matl_editor, preset_editor},
-        mesh::mesh_editor,
-        meshex::meshex_editor,
-        modl::modl_editor,
         nutexb::nutexb_viewer,
-        skel::skel_editor,
     },
     load_model,
     log::AppLogger,
-    model_folder::{FileChanged, ModelFolderState},
+    model_folder::ModelFolderState,
     path::{folder_display_name, folder_editor_title, last_update_check_file},
     preferences::AppPreferences,
     thumbnail::generate_model_thumbnails,
     update::LatestReleaseInfo,
     update_color_theme,
     widgets::*,
-    AnimationIndex, AnimationSlot, AnimationState, CameraState, EditorResponse, FileResult,
-    RenderState, SwingState, Thumbnail, TEXT_COLOR_DARK, TEXT_COLOR_LIGHT,
 };
 use egui::{
-    collapsing_header::CollapsingState, Button, CentralPanel, CollapsingHeader, Context,
-    ImageSource, Label, Response, RichText, ScrollArea, SidePanel, TopBottomPanel, Ui,
+    Button, CentralPanel, CollapsingHeader, Context, Panel, Response, RichText, ScrollArea, Ui,
+    collapsing_header::CollapsingState,
 };
 use egui_commonmark::CommonMarkCache;
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
-use once_cell::sync::Lazy;
+use log::error;
 use rfd::FileDialog;
-use ssbh_data::matl_data::MatlEntryData;
 use ssbh_data::prelude::*;
-use ssbh_wgpu::{next_frame, ModelFiles, RenderModel};
+use ssbh_data::{adj_data::AdjEntryData, matl_data::MatlEntryData};
+use ssbh_wgpu::{RenderModel, next_frame};
+use std::sync::LazyLock;
 use std::{
     collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
@@ -49,258 +50,14 @@ mod alts_list;
 mod anim_list;
 mod animation_bar;
 mod file_list;
+pub mod icon;
 mod menu;
 mod rendering;
 mod shortcut;
 mod swing_list;
 mod window;
 
-/// The logic required to open and close an editor window from an open file index.
-trait Editor {
-    type EditorState;
-
-    // TODO: Find a way to simplify these parameters.
-    // Merge the open index with the editor state?
-    fn editor(
-        ctx: &Context,
-        model: &mut ModelFolderState,
-        open_file_index: &mut Option<usize>,
-        state: &mut Self::EditorState,
-        dark_mode: bool,
-    ) -> Option<EditorResponse>;
-
-    fn set_changed(response: &EditorResponse, changed: &mut FileChanged, index: usize);
-}
-
-impl Editor for AdjData {
-    type EditorState = ();
-
-    fn editor(
-        ctx: &Context,
-        model: &mut ModelFolderState,
-        open_file_index: &mut Option<usize>,
-        _: &mut Self::EditorState,
-        _: bool,
-    ) -> Option<EditorResponse> {
-        let (name, adj) = get_file_to_edit(&mut model.model.adjs, *open_file_index)?;
-        Some(adj_editor(
-            ctx,
-            &model.folder_path,
-            name,
-            adj,
-            find_file(&model.model.meshes, "model.numshb"),
-            &model.validation.adj_errors,
-        ))
-    }
-
-    fn set_changed(response: &EditorResponse, changed: &mut FileChanged, index: usize) {
-        response.set_changed(&mut changed.adjs[index]);
-    }
-}
-
-impl Editor for HlpbData {
-    type EditorState = HlpbEditorState;
-
-    fn editor(
-        ctx: &Context,
-        model: &mut ModelFolderState,
-        open_file_index: &mut Option<usize>,
-        state: &mut Self::EditorState,
-        _: bool,
-    ) -> Option<EditorResponse> {
-        let (name, hlpb) = get_file_to_edit(&mut model.model.hlpbs, *open_file_index)?;
-        Some(hlpb_editor(
-            ctx,
-            &model.folder_path,
-            name,
-            hlpb,
-            find_file(&model.model.skels, "model.nusktb"),
-            state,
-        ))
-    }
-
-    fn set_changed(response: &EditorResponse, changed: &mut FileChanged, index: usize) {
-        response.set_changed(&mut changed.hlpbs[index])
-    }
-}
-
-impl Editor for SkelData {
-    type EditorState = SkelEditorState;
-
-    fn editor(
-        ctx: &Context,
-        model: &mut ModelFolderState,
-        open_file_index: &mut Option<usize>,
-        state: &mut Self::EditorState,
-        dark_mode: bool,
-    ) -> Option<EditorResponse> {
-        let (name, skel) = get_file_to_edit(&mut model.model.skels, *open_file_index)?;
-        Some(skel_editor(
-            ctx,
-            &model.folder_path,
-            name,
-            skel,
-            state,
-            dark_mode,
-        ))
-    }
-
-    fn set_changed(response: &EditorResponse, changed: &mut FileChanged, index: usize) {
-        response.set_changed(&mut changed.skels[index])
-    }
-}
-
-impl Editor for AnimData {
-    type EditorState = AnimEditorState;
-
-    fn editor(
-        ctx: &Context,
-        model: &mut ModelFolderState,
-        open_file_index: &mut Option<usize>,
-        state: &mut Self::EditorState,
-        _: bool,
-    ) -> Option<EditorResponse> {
-        let (name, anim) = get_file_to_edit(&mut model.model.anims, *open_file_index)?;
-        Some(anim_editor(ctx, &model.folder_path, name, anim, state))
-    }
-
-    fn set_changed(response: &EditorResponse, changed: &mut FileChanged, index: usize) {
-        response.set_changed(&mut changed.anims[index])
-    }
-}
-
-impl Editor for MeshExData {
-    type EditorState = ();
-
-    fn editor(
-        ctx: &Context,
-        model: &mut ModelFolderState,
-        open_file_index: &mut Option<usize>,
-        _: &mut Self::EditorState,
-        _: bool,
-    ) -> Option<EditorResponse> {
-        let (name, meshex) = get_file_to_edit(&mut model.model.meshexes, *open_file_index)?;
-        Some(meshex_editor(
-            ctx,
-            &model.folder_path,
-            name,
-            meshex,
-            find_file(&model.model.meshes, "model.numshb"),
-        ))
-    }
-
-    fn set_changed(response: &EditorResponse, changed: &mut FileChanged, index: usize) {
-        response.set_changed(&mut changed.meshexes[index])
-    }
-}
-
-impl Editor for MeshData {
-    type EditorState = MeshEditorState;
-
-    fn editor(
-        ctx: &Context,
-        model: &mut ModelFolderState,
-        open_file_index: &mut Option<usize>,
-        state: &mut Self::EditorState,
-        dark_mode: bool,
-    ) -> Option<EditorResponse> {
-        let (name, mesh) = get_file_to_edit(&mut model.model.meshes, *open_file_index)?;
-        Some(mesh_editor(
-            ctx,
-            &model.folder_path,
-            name,
-            mesh,
-            find_file(&model.model.skels, "model.nusktb"),
-            &model.validation.mesh_errors,
-            dark_mode,
-            state,
-        ))
-    }
-
-    fn set_changed(response: &EditorResponse, changed: &mut FileChanged, index: usize) {
-        response.set_changed(&mut changed.meshes[index])
-    }
-}
-
-impl Editor for ModlData {
-    type EditorState = ModlEditorState;
-    fn editor(
-        ctx: &Context,
-        model: &mut ModelFolderState,
-        open_file_index: &mut Option<usize>,
-        state: &mut Self::EditorState,
-        dark_mode: bool,
-    ) -> Option<EditorResponse> {
-        let (name, modl) = get_file_to_edit(&mut model.model.modls, *open_file_index)?;
-        Some(modl_editor(
-            ctx,
-            &model.folder_path,
-            name,
-            modl,
-            find_file(&model.model.meshes, "model.numshb"),
-            find_file(&model.model.matls, "model.numatb"),
-            &model.validation.modl_errors,
-            state,
-            dark_mode,
-        ))
-    }
-
-    fn set_changed(response: &EditorResponse, changed: &mut FileChanged, index: usize) {
-        response.set_changed(&mut changed.modls[index])
-    }
-}
-
-fn get_file_to_edit<T>(
-    files: &mut ModelFiles<T>,
-    index: Option<usize>,
-) -> Option<(&mut String, &mut T)> {
-    index
-        .and_then(|index| files.get_mut(index))
-        .and_then(|(name, file)| Some((name, file.as_mut()?)))
-}
-
-fn open_editor<T: Editor>(
-    ctx: &Context,
-    model: &mut ModelFolderState,
-    open_file_index: &mut Option<usize>,
-    state: &mut T::EditorState,
-    model_actions: &mut VecDeque<RenderAction>,
-    dark_mode: bool,
-) -> bool {
-    if let Some(response) = T::editor(ctx, model, open_file_index, state, dark_mode) {
-        if let Some(index) = open_file_index {
-            T::set_changed(&response, &mut model.changed, *index);
-
-            if let Some(message) = response.message {
-                match message {
-                    crate::EditorMessage::SelectMesh {
-                        mesh_object_name,
-                        mesh_object_subindex,
-                    } => {
-                        model_actions.push_back(RenderAction::Model(
-                            RenderModelAction::SelectMesh {
-                                index: *index,
-                                mesh_object_name,
-                                mesh_object_subindex,
-                            },
-                        ));
-                    }
-                }
-            }
-        }
-
-        if !response.open {
-            // Close the window.
-            *open_file_index = None;
-        }
-
-        response.changed
-    } else {
-        false
-    }
-}
-
-pub static LOGGER: Lazy<AppLogger> = Lazy::new(|| AppLogger {
+pub static LOGGER: LazyLock<AppLogger> = LazyLock::new(|| AppLogger {
     messages: Mutex::new(Vec::new()),
 });
 
@@ -333,7 +90,7 @@ pub enum RenderModelAction {
     HideExpressions,
     HideInkMeshes,
     SelectMesh {
-        index: usize,
+        model_index: usize,
         mesh_object_name: String,
         mesh_object_subindex: u64,
     },
@@ -402,53 +159,6 @@ pub struct SsbhApp {
     pub has_initialized_zoom_factor: bool,
 }
 
-// All the icons are designed to render properly at 16x16 pixels.
-pub fn draggable_icon(ui: &mut Ui, dark_mode: bool) -> Response {
-    file_icon(
-        ui,
-        egui::include_image!("icons/carbon_draggable.svg"),
-        dark_mode,
-    )
-}
-
-pub fn mesh_icon(ui: &mut Ui, dark_mode: bool) -> Response {
-    file_icon(ui, egui::include_image!("icons/mesh.svg"), dark_mode)
-}
-
-pub fn matl_icon(ui: &mut Ui, dark_mode: bool) -> Response {
-    file_icon(ui, egui::include_image!("icons/matl.svg"), dark_mode)
-}
-
-pub fn adj_icon(ui: &mut Ui, dark_mode: bool) -> Response {
-    file_icon(ui, egui::include_image!("icons/adj.svg"), dark_mode)
-}
-
-pub fn anim_icon(ui: &mut Ui, dark_mode: bool) -> Response {
-    file_icon(ui, egui::include_image!("icons/anim.svg"), dark_mode)
-}
-
-pub fn skel_icon(ui: &mut Ui, dark_mode: bool) -> Response {
-    file_icon(ui, egui::include_image!("icons/skel.svg"), dark_mode)
-}
-
-pub fn hlpb_icon(ui: &mut Ui, dark_mode: bool) -> Response {
-    file_icon(ui, egui::include_image!("icons/hlpb.svg"), dark_mode)
-}
-
-fn file_icon(ui: &mut Ui, image: ImageSource, dark_mode: bool) -> Response {
-    let tint = if dark_mode {
-        TEXT_COLOR_DARK
-    } else {
-        TEXT_COLOR_LIGHT
-    };
-
-    ui.add(
-        egui::Image::new(image)
-            .tint(tint)
-            .fit_to_exact_size(egui::vec2(16.0, 16.0)),
-    )
-}
-
 pub fn plasma_colormap(ui: &mut Ui) -> Response {
     ui.add(
         egui::Image::new(egui::include_image!("icons/plasma8.svg"))
@@ -465,17 +175,18 @@ pub struct UiState {
     pub camera_settings_open: bool,
     pub stage_lighting_open: bool,
     pub preset_editor_open: bool,
-    pub screenshot_settings_open: bool,
     pub right_panel_tab: PanelTab,
     pub log_window_open: bool,
     pub preferences_window_open: bool,
     pub device_info_window_open: bool,
+    pub screenshot_settings_open: bool,
     pub move_tool_open: bool,
 
     // TODO: Is there a better way to track this?
     // Clicking an item in the file list sets the selected index.
     // If the index is not None, the corresponding editor stays open.
     pub selected_folder_index: Option<usize>,
+    // Selected index in the selected folder for files of a given type.
     pub open_skel: Option<usize>,
     pub open_hlpb: Option<usize>,
     pub open_matl: Option<usize>,
@@ -493,23 +204,11 @@ pub struct UiState {
     pub modl_editor: ModlEditorState,
     pub stage_lighting: StageLightingState,
     pub nutexb: NutexbViewerState,
-    pub nutexb_editor: NutexbEditorState,
     pub hlpb_editor: HlpbEditorState,
     pub mesh_editor: MeshEditorState,
+    pub nutexb_editor: NutexbEditorState,
     pub alt_state: alts_list::AltState,
-    pub shared_state: SharedState,
     pub move_tool: MoveToolState,
-}
-
-pub struct MoveToolState {
-    /// Spacing along the X axis used by the "Arrange Side by Side" button.
-    pub spacing: f32,
-}
-
-impl Default for MoveToolState {
-    fn default() -> Self {
-        Self { spacing: 25.0 }
-    }
 }
 
 pub struct NutexbViewerState {
@@ -531,10 +230,18 @@ impl Default for NutexbViewerState {
 pub struct NutexbEditorState {
     /// The `(folder_index, file_index)` of the nutexb currently being renamed.
     pub renaming: Option<(usize, usize)>,
-    /// The new name (without extension) being typed for the renamed nutexb.
     pub rename_text: String,
-    /// Set to `true` when the user confirms the rename, processed in `files_list`.
     pub commit_rename: bool,
+}
+
+pub struct MoveToolState {
+    pub spacing: f32,
+}
+
+impl Default for MoveToolState {
+    fn default() -> Self {
+        Self { spacing: 25.0 }
+    }
 }
 
 #[derive(Default)]
@@ -542,38 +249,98 @@ pub struct SkelEditorState {
     pub mode: SkelMode,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Default)]
 pub enum SkelMode {
+    #[default]
     List,
     Hierarchy,
 }
 
-impl Default for SkelMode {
-    fn default() -> Self {
-        Self::List
-    }
-}
-
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Default)]
 pub enum PresetMode {
     User,
+    #[default]
     Default,
-}
-
-impl Default for PresetMode {
-    fn default() -> Self {
-        Self::Default
-    }
 }
 
 #[derive(Default)]
 pub struct MatlEditorState {
     pub selected_material_index: usize,
     pub hovered_material_index: Option<usize>,
-    pub matl_preset_window_open: bool,
-    pub selected_preset_index: usize,
-    pub preset_mode: PresetMode,
     pub texture_to_edit_index: Option<usize>,
+
+    pub matl_preset_window_open: bool,
+    pub preset_mode: PresetMode,
+    pub selected_preset_index: usize,
+
+    pub shader_finder_window_open: bool,
+    pub shader_finder: ShaderFinderState,
+}
+
+pub struct ShaderFinderState {
+    pub selected_shader: String,
+
+    // TODO: Store just the used params instead?
+    pub has_float: [bool; 20],
+    pub has_boolean: [bool; 20],
+    pub has_texture: [bool; 20],
+    pub has_vector: [bool; 48],
+
+    pub discard: bool,
+    pub premultiplied: bool,
+    pub receives_shadow: bool,
+    pub sh: bool,
+    pub lighting: bool,
+    pub anisotropic_rotation: bool,
+
+    pub color_set1: bool,
+    pub color_set2: bool,
+    pub color_set2_1: bool,
+    pub color_set2_2: bool,
+    pub color_set2_3: bool,
+    pub color_set3: bool,
+    pub color_set4: bool,
+    pub color_set5: bool,
+    pub color_set6: bool,
+    pub color_set7: bool,
+    pub map1: bool,
+    pub bake1: bool,
+    pub uv_set: bool,
+    pub uv_set1: bool,
+    pub uv_set2: bool,
+}
+
+impl Default for ShaderFinderState {
+    fn default() -> Self {
+        Self {
+            selected_shader: Default::default(),
+            has_float: Default::default(),
+            has_boolean: Default::default(),
+            has_texture: Default::default(),
+            has_vector: [false; 48],
+            discard: false,
+            premultiplied: false,
+            receives_shadow: false,
+            sh: false,
+            lighting: false,
+            anisotropic_rotation: false,
+            color_set1: false,
+            color_set2: false,
+            color_set2_1: false,
+            color_set2_2: false,
+            color_set2_3: false,
+            color_set3: false,
+            color_set4: false,
+            color_set5: false,
+            color_set6: false,
+            color_set7: false,
+            map1: false,
+            bake1: false,
+            uv_set: false,
+            uv_set1: false,
+            uv_set2: false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -581,16 +348,11 @@ pub struct ModlEditorState {
     pub editor_tab: ModlEditorTab,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Default)]
 pub enum ModlEditorTab {
+    #[default]
     Assignments,
     Files,
-}
-
-impl Default for ModlEditorTab {
-    fn default() -> Self {
-        Self::Assignments
-    }
 }
 
 #[derive(Default)]
@@ -600,16 +362,11 @@ pub struct HlpbEditorState {
     pub orient_constraint_index: usize,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Default)]
 pub enum HlpbEditorTab {
+    #[default]
     Orient,
     Aim,
-}
-
-impl Default for HlpbEditorTab {
-    fn default() -> Self {
-        Self::Orient
-    }
 }
 
 #[derive(Default)]
@@ -626,17 +383,12 @@ pub struct StageLightingState {
     pub stage_shpc: Option<PathBuf>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Default)]
 pub enum AnimEditorTab {
+    #[default]
     Hierarchy,
     Graph,
     List,
-}
-
-impl Default for AnimEditorTab {
-    fn default() -> Self {
-        Self::Hierarchy
-    }
 }
 
 #[derive(Default)]
@@ -647,40 +399,19 @@ pub struct AnimEditorState {
     pub selected_track_index: Option<usize>,
 }
 
-#[derive(Default)]
-pub struct SharedState {
-    pub found_shared_files: Vec<SharedFileInfo>,
-    pub base_alt_name: Option<String>,
-    pub mod_root_path: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone)]
-pub struct SharedFileInfo {
-    pub source_path: String,
-    pub target_path: String,
-    pub source_alt: String,
-    pub file_name: String,
-}
-
 const ICON_SIZE: f32 = 18.0;
 const ICON_TEXT_SIZE: f32 = 14.0;
 pub const ERROR_COLOR: egui::Color32 = egui::Color32::from_rgb(240, 80, 80);
 pub const WARNING_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 210, 0);
 
 // Keep track of what UI should be displayed.
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Default)]
 pub enum PanelTab {
+    #[default]
     Mesh,
     Anim,
     Swing,
     Alts,
-    Shared,
-}
-
-impl Default for PanelTab {
-    fn default() -> Self {
-        Self::Mesh
-    }
 }
 
 impl SsbhApp {
@@ -771,49 +502,11 @@ impl SsbhApp {
     }
 
     pub fn reload_workspace(&mut self) {
-        // Store the current recolor selection before reloading
-        let selected_alt = self.ui_state.alt_state.selected_alt.clone();
-        let base_alt_name = self.ui_state.alt_state.base_alt_name.clone();
-
         // This also reloads animations since animations are stored as indices.
         for model in &mut self.models {
             model.reload();
         }
         self.sort_files();
-
-        // Reapply the selected recolor if one was selected
-        if let (Some(selected_alt_name), Some(base_name)) = (&selected_alt, &base_alt_name) {
-            // Find the model folder that matches the base alt
-            for (folder_index, model) in self.models.iter_mut().enumerate() {
-                if model.is_model_folder() {
-                    let model_alt_name =
-                        crate::app::alts_list::extract_alt_name(&model.folder_path);
-                    if model_alt_name.as_ref() == Some(base_name) {
-                        // Find the selected alt in the found alts
-                        if let Some(alt_info) = self
-                            .ui_state
-                            .alt_state
-                            .found_alts
-                            .iter()
-                            .find(|alt| alt.name == *selected_alt_name)
-                        {
-                            // Reapply the alt files
-                            crate::app::alts_list::apply_alt_files(
-                                model,
-                                alt_info,
-                                &mut self.animation_state,
-                                &mut self.should_update_thumbnails,
-                            );
-                            // Trigger a render update for this model
-                            self.render_actions.push_back(RenderAction::Model(
-                                RenderModelAction::Update(folder_index),
-                            ));
-                        }
-                        break;
-                    }
-                }
-            }
-        }
 
         self.render_actions
             .push_back(RenderAction::Model(RenderModelAction::Refresh));
@@ -898,7 +591,6 @@ impl SsbhApp {
 
     fn central_panel(
         &mut self,
-        ctx: &Context,
         ui: &mut Ui,
         render_state: &mut RenderState,
         device: &wgpu::Device,
@@ -908,17 +600,18 @@ impl SsbhApp {
         let rect = ui.available_rect_before_wrap();
 
         // Convert logical points to physical pixels.
-        let scale_factor = ctx.native_pixels_per_point().unwrap_or(1.0);
+        let scale_factor = ui.pixels_per_point();
         let width = rect.width() * scale_factor;
         let height = rect.height() * scale_factor;
 
         // It's possible to interact with the UI with the mouse over the viewport.
         // Disable tracking the mouse in this case to prevent unwanted camera rotations.
         // This mostly affects resizing the left and right side panels.
-        if !ctx.wants_keyboard_input() && !ctx.wants_pointer_input() {
-            ctx.input(|input| {
+        let ui_contains_pointer = ui.ui_contains_pointer();
+        if !ui.egui_wants_keyboard_input() && !ui.egui_is_using_pointer() {
+            ui.input(|input| {
                 // Handle camera input here to get the viewport's actual size.
-                handle_input(&mut self.camera_state, input, height);
+                handle_input(&mut self.camera_state, input, height, ui_contains_pointer);
             });
         }
 
@@ -927,9 +620,13 @@ impl SsbhApp {
 
             // Cache previous dimensions since we don't have a resize event handler.
             if width != self.previous_viewport_width || height != self.previous_viewport_height {
-                render_state
-                    .renderer
-                    .resize(device, width as u32, height as u32, 1.0);
+                // TODO: Why are there fractional pixel dimensions even with a scale factor of 1.0?
+                render_state.renderer.resize(
+                    device,
+                    width.round() as u32,
+                    height.round() as u32,
+                    1.0,
+                );
 
                 self.previous_viewport_width = width;
                 self.previous_viewport_height = height;
@@ -986,67 +683,24 @@ impl SsbhApp {
         }
 
         if let Some(file) = &self.screenshot_to_render {
-            let (screenshot_width, screenshot_height) =
-                if self.screenshot_settings.use_custom_resolution {
-                    (
-                        self.screenshot_settings.custom_width,
-                        self.screenshot_settings.custom_height,
-                    )
-                } else {
-                    (width as u32, height as u32)
-                };
-
-            // If using custom resolution, temporarily update the camera with the custom dimensions
-            let original_camera_state = if self.screenshot_settings.use_custom_resolution {
-                let original_mvp = self.camera_state.mvp_matrix;
-                // Update camera with custom dimensions
-                let (_, _, _, mvp_matrix) = crate::app::rendering::calculate_mvp(
-                    screenshot_width as f32,
-                    screenshot_height as f32,
-                    &self.camera_state.values,
-                );
-                self.camera_state.mvp_matrix = mvp_matrix;
-
-                // Update the renderer's camera with custom dimensions
-                crate::app::rendering::update_camera(
-                    queue,
-                    &mut render_state.renderer,
-                    &mut self.camera_state,
-                    screenshot_width as f32,
-                    screenshot_height as f32,
-                    1.0,
-                );
-
-                Some(original_mvp)
+            let (shot_width, shot_height) = if self.screenshot_settings.use_custom_resolution {
+                (
+                    self.screenshot_settings.custom_width,
+                    self.screenshot_settings.custom_height,
+                )
             } else {
-                None
+                (width as u32, height as u32)
             };
-
             let image = render_screenshot(
                 device,
                 queue,
                 render_state,
-                screenshot_width,
-                screenshot_height,
+                shot_width,
+                shot_height,
                 wgpu_state.target_format,
             );
-
-            // Restore original camera state if we modified it
-            if let Some(original_mvp) = original_camera_state {
-                self.camera_state.mvp_matrix = original_mvp;
-                // Restore the renderer's camera with original dimensions
-                crate::app::rendering::update_camera(
-                    queue,
-                    &mut render_state.renderer,
-                    &mut self.camera_state,
-                    width,
-                    height,
-                    1.0,
-                );
-            }
-
             if let Err(e) = image.save(file) {
-                ::log::error!("Error saving screenshot to {file:?}: {e}");
+                error!("Error saving screenshot to {file:?}: {e}");
             }
             self.screenshot_to_render = None;
             render_state.update_clear_color(self.preferences.viewport_color);
@@ -1077,23 +731,10 @@ impl SsbhApp {
             self.render_actions.push_back(RenderAction::UpdateCamera);
         }
 
-        screenshot_settings_window(
-            ctx,
-            &mut self.ui_state.screenshot_settings_open,
-            &mut self.screenshot_settings,
-        );
-
         device_info_window(
             ctx,
             &mut self.ui_state.device_info_window_open,
             &render_state.adapter_info,
-        );
-
-        move_tool_window(
-            ctx,
-            &mut self.ui_state.move_tool_open,
-            &mut self.ui_state.move_tool.spacing,
-            &mut self.models,
         );
 
         if stage_lighting_window(
@@ -1135,12 +776,480 @@ impl SsbhApp {
         if self.release_info.should_show_update {
             new_release_window(ctx, &mut self.release_info, &mut self.markdown_cache);
         }
+
+        screenshot_settings_window(
+            ctx,
+            &mut self.ui_state.screenshot_settings_open,
+            &mut self.screenshot_settings,
+        );
+
+        move_tool_window(
+            ctx,
+            &mut self.ui_state.move_tool_open,
+            &mut self.ui_state.move_tool.spacing,
+            &mut self.models,
+        );
+    }
+
+    fn file_editors(&mut self, ctx: &Context, render_state: &mut RenderState) -> bool {
+        let mut file_changed = false;
+
+        // TODO: use open_editor for matl as well?
+        // The functions would take an additional ui parameter.
+        if let Some(folder_index) = self.ui_state.selected_folder_index
+            && let Some(model) = self.models.get_mut(folder_index)
+        {
+            // TODO: Group added state and implement the Editor trait.
+            if let Some(matl_index) = self.ui_state.open_matl
+                && let Some((name, Some(matl))) = model.model.matls.get_mut(matl_index)
+            {
+                let response = matl_editor(
+                    ctx,
+                    &model.folder_path,
+                    name,
+                    &mut self.ui_state.matl_editor,
+                    matl,
+                    find_file_mut(&mut model.model.modls, "model.numdlb"),
+                    model
+                        .validation
+                        .matl_errors
+                        .get(&matl_index)
+                        .map(|e| e.as_slice())
+                        .unwrap_or_default(),
+                    &model.thumbnails,
+                    &self.default_thumbnails,
+                    render_state.shared_data.database(),
+                    &mut self.material_presets,
+                    &self.default_presets,
+                    self.red_checkerboard,
+                    self.yellow_checkerboard,
+                    self.preferences.dark_mode,
+                );
+                // TODO: This modifies the model.numdlb when renaming materials.
+                response.set_changed(&mut model.changed.matls[matl_index]);
+                file_changed |= response.changed;
+
+                if !response.open {
+                    // Close the window.
+                    self.ui_state.open_matl = None;
+                }
+
+                // Update on change to avoid costly state changes every frame.
+                if response.changed {
+                    // Only the model.numatb is rendered in the viewport for now.
+                    if name == "model.numatb" {
+                        // Reassign materials in case material or shader labels changed.
+                        // This is necessary for error checkerboards to display properly.
+                        // Perform a cheap clone to avoid lifetime issues.
+                        self.render_actions.push_back(RenderAction::Model(
+                            RenderModelAction::UpdateMaterials {
+                                model_index: folder_index,
+                                modl: model.model.find_modl().cloned(),
+                                matl: model.model.find_matl().cloned(),
+                            },
+                        ));
+                    }
+                }
+            }
+
+            if open_editor::<MeshData>(
+                ctx,
+                model,
+                &mut self.ui_state.open_mesh,
+                &mut self.ui_state.mesh_editor,
+                &mut self.render_actions,
+                folder_index,
+                self.preferences.dark_mode,
+            ) {
+                // The mesh editor has no high frequency edits (sliders), so reload on any change.
+                self.render_actions
+                    .push_back(RenderAction::Model(RenderModelAction::Update(folder_index)));
+                file_changed = true;
+            }
+
+            file_changed |= open_editor::<SkelData>(
+                ctx,
+                model,
+                &mut self.ui_state.open_skel,
+                &mut self.ui_state.skel_editor,
+                &mut self.render_actions,
+                folder_index,
+                self.preferences.dark_mode,
+            );
+
+            if open_editor::<ModlData>(
+                ctx,
+                model,
+                &mut self.ui_state.open_modl,
+                &mut self.ui_state.modl_editor,
+                &mut self.render_actions,
+                folder_index,
+                self.preferences.dark_mode,
+            ) {
+                // Perform a cheap clone to avoid lifetime issues.
+                self.render_actions.push_back(RenderAction::Model(
+                    RenderModelAction::UpdateMaterials {
+                        model_index: folder_index,
+                        modl: model.model.find_modl().cloned(),
+                        matl: model.model.find_matl().cloned(),
+                    },
+                ));
+                file_changed = true;
+            }
+
+            if open_editor::<HlpbData>(
+                ctx,
+                model,
+                &mut self.ui_state.open_hlpb,
+                &mut self.ui_state.hlpb_editor,
+                &mut self.render_actions,
+                folder_index,
+                self.preferences.dark_mode,
+            ) {
+                // Reapply the animation constraints in the viewport.
+                self.animation_state.should_update_animations = true;
+                file_changed = true;
+            }
+
+            file_changed |= open_editor::<AdjData>(
+                ctx,
+                model,
+                &mut self.ui_state.open_adj,
+                &mut (),
+                &mut self.render_actions,
+                folder_index,
+                self.preferences.dark_mode,
+            );
+
+            if open_editor::<AnimData>(
+                ctx,
+                model,
+                &mut self.ui_state.open_anim,
+                &mut self.ui_state.anim_editor,
+                &mut self.render_actions,
+                folder_index,
+                self.preferences.dark_mode,
+            ) {
+                // Reapply the animations in the viewport.
+                self.animation_state.should_update_animations = true;
+                file_changed = true;
+            }
+
+            if open_editor::<MeshExData>(
+                ctx,
+                model,
+                &mut self.ui_state.open_meshex,
+                &mut (),
+                &mut self.render_actions,
+                folder_index,
+                self.preferences.dark_mode,
+            ) {
+                // MeshEx settings require reloading the render model.
+                self.render_actions
+                    .push_back(RenderAction::Model(RenderModelAction::Update(folder_index)));
+                file_changed = true;
+            }
+
+            if let Some(nutexb_index) = self.ui_state.open_nutexb
+                && let Some((name, Some(nutexb))) = model.model.nutexbs.get(nutexb_index)
+                && !nutexb_viewer(
+                    ctx,
+                    &folder_editor_title(&model.folder_path, name),
+                    &mut self.ui_state.nutexb,
+                    nutexb,
+                    &mut render_state.texture_render_settings,
+                )
+            {
+                // Close the window.
+                self.ui_state.open_nutexb = None;
+            }
+        }
+
+        file_changed
+    }
+
+    pub fn max_final_frame_index(&self, render_state: &RenderState) -> f32 {
+        // Find the minimum number of frames to cover all animations.
+        // This should include stage animations like lighting and cameras.
+        self.animation_state
+            .animations
+            .iter()
+            .flat_map(|model_animations| {
+                model_animations
+                    .iter()
+                    .filter_map(|a| a.animation.as_ref())
+                    .filter_map(|anim_index| {
+                        let (_, anim) = AnimationIndex::get_animation(anim_index, &self.models)?;
+                        Some(anim.as_ref()?.final_frame_index)
+                    })
+            })
+            .chain(
+                render_state
+                    .lighting_data
+                    .light
+                    .as_ref()
+                    .map(|a| a.final_frame_index),
+            )
+            .chain(
+                render_state
+                    .camera_anim
+                    .as_ref()
+                    .map(|a| a.final_frame_index),
+            )
+            .fold(0.0, f32::max)
+    }
+
+    fn files_list(&mut self, ui: &mut Ui) {
+        ui.heading("Files");
+        ScrollArea::vertical()
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                let mut folder_to_remove = None;
+
+                for (folder_index, model) in self
+                    .models
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(_, model)| !model.model.is_empty())
+                {
+                    // TODO: Use folder icons for open vs closed.
+                    CollapsingHeader::new(folder_display_name(model))
+                        .id_salt(format!("folder.{folder_index}"))
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            show_folder_files(
+                                &mut self.ui_state,
+                                model,
+                                ui,
+                                folder_index,
+                                self.preferences.dark_mode,
+                            );
+                        })
+                        .header_response
+                        .on_hover_text(model.folder_path.to_string_lossy())
+                        .context_menu(|ui| {
+                            // Prevent adding a file that already exists.
+                            let mesh = model.model.find_mesh();
+                            let should_add_adjb =
+                                mesh.is_some() && model.model.find_adj().is_none();
+
+                            if ui
+                                .add_enabled(should_add_adjb, Button::new("Add model.adjb"))
+                                .clicked()
+                            {
+                                // Add a missing adjb file based on the mesh.
+                                // TODO: Disable if the adjb file isn't required?
+                                add_new_adjb(model);
+
+                                // Validate to prevent adding missing entries again in the adj editor.
+                                self.should_validate_models = true;
+                            }
+
+                            // Prevent adding a file that already exists.
+                            let mesh = model.model.find_mesh();
+                            let should_add_meshex =
+                                mesh.is_some() && model.model.find_meshex().is_none();
+
+                            if ui
+                                .add_enabled(should_add_meshex, Button::new("Add model.numshexb"))
+                                .clicked()
+                                && let Some(mesh) = mesh
+                            {
+                                let new_meshex = MeshExData::from_mesh_objects(&mesh.objects);
+                                model
+                                    .model
+                                    .meshexes
+                                    .push(("model.numshexb".to_owned(), Some(new_meshex)));
+                                // Mark the new file as modified to prompt the user to save it.
+                                model.changed.meshexes.push(true);
+                            }
+
+                            ui.separator();
+
+                            // Use "Remove" since this doesn't delete the folder on disk.
+                            if ui.button("Remove").clicked() {
+                                folder_to_remove = Some(folder_index);
+                            }
+                        });
+                }
+
+                if let Some(folder_to_remove) = folder_to_remove {
+                    if self.models.get(folder_to_remove).is_some() {
+                        self.models.remove(folder_to_remove);
+                    }
+                    self.render_actions
+                        .push_back(RenderAction::Model(RenderModelAction::Remove(
+                            folder_to_remove,
+                        )));
+                }
+
+                if self.ui_state.nutexb_editor.commit_rename {
+                    self.ui_state.nutexb_editor.commit_rename = false;
+                    if let Some((folder_index, file_index)) = self.ui_state.nutexb_editor.renaming {
+                        let new_name = self.ui_state.nutexb_editor.rename_text.trim().to_owned();
+                        self.ui_state.nutexb_editor.rename_text.clear();
+                        self.ui_state.nutexb_editor.renaming = None;
+                        self.rename_nutexb(folder_index, file_index, new_name);
+                    }
+                }
+            });
+    }
+
+    fn rename_nutexb(&mut self, folder_index: usize, file_index: usize, new_stem: String) {
+        let Some(model) = self.models.get_mut(folder_index) else {
+            return;
+        };
+        let Some((old_name, _)) = model.model.nutexbs.get(file_index) else {
+            return;
+        };
+        let old_name = old_name.clone();
+        let new_name = if new_stem.to_lowercase().ends_with(".nutexb") {
+            new_stem
+        } else {
+            format!("{new_stem}.nutexb")
+        };
+        if new_name == old_name || new_name.is_empty() {
+            return;
+        }
+
+        let old_path = model.folder_path.join(&old_name);
+        let new_path = model.folder_path.join(&new_name);
+        if let Err(e) = std::fs::rename(&old_path, &new_path) {
+            error!("Failed to rename {old_name:?} to {new_name:?}: {e}");
+            return;
+        }
+
+        if let Some((name, _)) = model.model.nutexbs.get_mut(file_index) {
+            *name = new_name.clone();
+        }
+        for (thumb_name, _, _) in &mut model.thumbnails {
+            if thumb_name == &old_name {
+                *thumb_name = new_name.clone();
+            }
+        }
+
+        let old_stem = old_name.strip_suffix(".nutexb").unwrap_or(&old_name);
+        let new_stem = new_name.strip_suffix(".nutexb").unwrap_or(&new_name);
+        for (_, matl) in &mut model.model.matls {
+            if let Some(matl) = matl {
+                for entry in &mut matl.entries {
+                    for texture in &mut entry.textures {
+                        if texture.data == old_stem {
+                            texture.data = new_stem.to_owned();
+                        }
+                    }
+                }
+            }
+        }
+
+        self.should_validate_models = true;
+        self.should_update_thumbnails = true;
+        self.render_actions
+            .push_back(RenderAction::Model(RenderModelAction::Update(folder_index)));
+    }
+
+    fn bottom_panel(&mut self, ui: &mut Ui, render_state: &mut RenderState) {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let final_frame_index = self.max_final_frame_index(render_state);
+            display_animation_bar(ui, &mut self.animation_state, final_frame_index);
+
+            // The next layout needs to be min since it's nested inside a centered layout.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                self.show_most_recent_log_message(ui);
+            });
+        });
+    }
+
+    fn show_most_recent_log_message(&mut self, ui: &mut Ui) {
+        // The layout is right to left, so add in reverse order.
+        if let Some((level, message)) = LOGGER.messages.lock().unwrap().last() {
+            if ui.add_sized([60.0, 30.0], Button::new("Logs")).clicked() {
+                self.ui_state.log_window_open = true;
+            }
+
+            // Clicking the message also opens the log window.
+            let abbreviated_message = message.get(..40).unwrap_or_default().to_string() + "...";
+            if ui
+                .add(egui::Label::new(abbreviated_message).sense(egui::Sense::click()))
+                .clicked()
+            {
+                self.ui_state.log_window_open = true;
+            }
+
+            log_level_icon(ui, level);
+        }
+    }
+
+    fn right_panel(&mut self, ui: &mut Ui, render_state: &mut RenderState) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut self.ui_state.right_panel_tab,
+                PanelTab::Mesh,
+                RichText::new("Meshes").heading(),
+            );
+            ui.selectable_value(
+                &mut self.ui_state.right_panel_tab,
+                PanelTab::Anim,
+                RichText::new("Animations").heading(),
+            );
+            ui.selectable_value(
+                &mut self.ui_state.right_panel_tab,
+                PanelTab::Swing,
+                RichText::new("Swing").heading(),
+            );
+            ui.selectable_value(
+                &mut self.ui_state.right_panel_tab,
+                PanelTab::Alts,
+                RichText::new("Recolors").heading(),
+            );
+        });
+
+        ScrollArea::vertical()
+            .auto_shrink([false; 2])
+            .show(ui, |ui| match self.ui_state.right_panel_tab {
+                PanelTab::Mesh => mesh_list(self, ui, render_state),
+                PanelTab::Anim => anim_list(self, ui),
+                PanelTab::Swing => swing_list(self, ui),
+                PanelTab::Alts => alts_list::alts_list(self, ui),
+            });
+    }
+
+    pub fn get_nutexb_to_render<'a>(
+        &self,
+        render_models: &'a [RenderModel],
+    ) -> Option<(
+        &'a wgpu::Texture,
+        &'a wgpu::TextureViewDimension,
+        (u32, u32, u32),
+    )> {
+        let folder_index = self.ui_state.selected_folder_index?;
+        let model = self.models.get(folder_index)?;
+        let render_model = render_models.get(folder_index)?;
+
+        // Assume file names are unique, so use the name instead of the index.
+        let (name, _) = model.model.nutexbs.get(self.ui_state.open_nutexb?)?;
+
+        render_model.get_texture(name).map(|(texture, dim)| {
+            (
+                texture,
+                dim,
+                (
+                    texture.width(),
+                    texture.height(),
+                    if *dim == wgpu::TextureViewDimension::D3 {
+                        texture.depth_or_array_layers()
+                    } else {
+                        1
+                    },
+                ),
+            )
+        })
     }
 }
 
 impl eframe::App for SsbhApp {
     // TODO: split into view and update functions to simplify render updates (elm/mvu).
-    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let current_frame_start = std::time::Instant::now();
 
         let binding = frame.wgpu_render_state();
@@ -1181,7 +1290,7 @@ impl eframe::App for SsbhApp {
                 self.animation_state.should_loop,
             );
             // eframe is reactive by default, so we need to repaint.
-            ctx.request_repaint();
+            ui.request_repaint();
         }
         // Always update the frame times even if no animation is playing.
         // This avoids skipping when resuming playback.
@@ -1200,7 +1309,7 @@ impl eframe::App for SsbhApp {
             );
         }
 
-        ctx.input_mut(|input| {
+        ui.input_mut(|input| {
             if input.consume_key(egui::Modifiers::NONE, egui::Key::Space) {
                 // Play or pause animation playback globally.
                 self.animation_state.is_playing = !self.animation_state.is_playing;
@@ -1222,37 +1331,37 @@ impl eframe::App for SsbhApp {
 
         if !self.has_initialized_zoom_factor {
             // Set zoom factor here instead of creation to avoid crashes.
-            ctx.set_zoom_factor(self.preferences.scale_factor);
+            ui.set_zoom_factor(self.preferences.scale_factor);
             self.has_initialized_zoom_factor = true;
         }
 
         // Set the region for the 3D viewport to reduce overdraw.
-        egui::TopBottomPanel::top("top_panel").show(ctx, |ui| menu_bar(self, ui));
+        Panel::top("top_panel").show(ui, |ui| menu_bar(self, ui));
 
         // Add windows here so they can overlap everything except the top panel.
         // We store some state in self to keep track of whether this should be left open.
-        self.show_windows(ctx, render_state);
+        self.show_windows(ui, render_state);
 
-        self.should_validate_models |= self.file_editors(ctx, render_state);
+        // Any changes in any file should trigger validation again.
+        self.should_validate_models |= self.file_editors(ui, render_state);
 
         if self.show_left_panel {
-            SidePanel::left("left_panel")
-                .default_width(200.0)
-                .show(ctx, |ui| self.files_list(ui));
+            Panel::left("left_panel")
+                .default_size(200.0)
+                .show(ui, |ui| self.files_list(ui));
         }
 
         if self.show_bottom_panel {
-            TopBottomPanel::bottom("bottom panel")
-                .show(ctx, |ui| self.bottom_panel(ui, render_state));
+            Panel::bottom("bottom panel").show(ui, |ui| self.bottom_panel(ui, render_state));
         }
 
         if self.show_right_panel {
-            SidePanel::right("right panel")
-                .default_width(450.0)
-                .show(ctx, |ui| self.right_panel(ctx, ui, render_state));
+            Panel::right("right panel")
+                .default_size(450.0)
+                .show(ui, |ui| self.right_panel(ui, render_state));
         }
 
-        CentralPanel::default().show(ctx, |ui| {
+        CentralPanel::default().show(ui, |ui| {
             if self.models.is_empty() {
                 ui.centered_and_justified(|ui| {
                     let o = format_shortcut(&shortcut::OPEN_FOLDER);
@@ -1264,30 +1373,96 @@ impl eframe::App for SsbhApp {
                 });
             }
             // Show and handle the central 3D viewport.
-            self.central_panel(ctx, ui, render_state, device, queue, wgpu_state);
+            self.central_panel(ui, render_state, device, queue, wgpu_state);
         });
     }
 
     fn on_exit(&mut self) {
         let path = last_update_check_file();
         if let Err(e) = std::fs::write(&path, self.release_info.update_check_time.to_string()) {
-            ::log::error!("Failed to write update check time to {path:?}: {e}");
+            error!("Failed to write update check time to {path:?}: {e}");
         }
 
         self.preferences.write_to_file();
     }
 }
 
+fn open_editor<T: Editor>(
+    ctx: &Context,
+    model: &mut ModelFolderState,
+    open_file_index: &mut Option<usize>,
+    state: &mut T::EditorState,
+    model_actions: &mut VecDeque<RenderAction>,
+    selected_folder_index: usize,
+    dark_mode: bool,
+) -> bool {
+    if let Some(response) = T::editor(ctx, model, open_file_index, state, dark_mode) {
+        if let Some(index) = open_file_index {
+            T::set_changed(&response, &mut model.changed, *index);
+
+            if let Some(message) = response.message {
+                match message {
+                    crate::EditorMessage::SelectMesh {
+                        mesh_object_name,
+                        mesh_object_subindex,
+                    } => {
+                        model_actions.push_back(RenderAction::Model(
+                            RenderModelAction::SelectMesh {
+                                model_index: selected_folder_index,
+                                mesh_object_name,
+                                mesh_object_subindex,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+
+        if !response.open {
+            // Close the window.
+            *open_file_index = None;
+        }
+
+        response.changed
+    } else {
+        false
+    }
+}
+
 // TODO: Create a separate module for input handling?
-fn handle_input(camera: &mut CameraState, input: &egui::InputState, viewport_height: f32) {
+fn handle_input(
+    camera: &mut CameraState,
+    input: &egui::InputState,
+    viewport_height: f32,
+    ui_contains_pointer: bool,
+) {
+    // Left/right mouse drag should start in the viewport but can end anywhere.
+    // This allows more screen space for dragging even with a small viewport.
+    if ui_contains_pointer {
+        if input.pointer.primary_pressed() {
+            camera.is_mouse_primary_drag = true;
+        }
+        if input.pointer.secondary_pressed() {
+            camera.is_mouse_secondary_drag = true;
+        }
+    }
+    if input.pointer.primary_released() {
+        camera.is_mouse_primary_drag = false;
+    }
+    if input.pointer.secondary_released() {
+        camera.is_mouse_secondary_drag = false;
+    }
+
     // Assume zero deltas if no updates are needed.
-    if input.pointer.primary_down() {
+    if camera.is_mouse_primary_drag {
         // Left click rotation.
         // Swap XY so that dragging left right rotates left right.
         let delta = input.pointer.delta();
         camera.values.rotation_radians.x += delta.y * 0.01;
         camera.values.rotation_radians.y += delta.x * 0.01;
-    } else if input.pointer.secondary_down() {
+    }
+
+    if camera.is_mouse_secondary_drag {
         // Right click panning.
         // Translate an equivalent distance in screen space based on the camera.
         // The viewport height and vertical field of view define the conversion.
@@ -1300,10 +1475,13 @@ fn handle_input(camera: &mut CameraState, input: &egui::InputState, viewport_hei
         camera.values.translation.y -= delta.y * fac;
     }
 
-    // Scale zoom speed with distance to make it easier to zoom out large scenes.
-    let delta_z = input.smooth_scroll_delta.y * camera.values.translation.z.abs() * 0.002;
-    // Clamp to prevent the user from zooming through the origin.
-    camera.values.translation.z = (camera.values.translation.z + delta_z).min(-1.0);
+    // Don't zoom when using the UI.
+    if ui_contains_pointer {
+        // Scale zoom speed with distance to make it easier to zoom out large scenes.
+        let delta_z = input.smooth_scroll_delta.y * camera.values.translation.z.abs() * 0.002;
+        // Clamp to prevent the user from zooming through the origin.
+        camera.values.translation.z = (camera.values.translation.z + delta_z).min(-1.0);
+    }
 
     // Keyboard panning.
     if input.key_down(egui::Key::ArrowLeft) {
@@ -1388,1000 +1566,40 @@ impl CallbackTrait for ViewportCallback {
     }
 }
 
-impl SsbhApp {
-    fn file_editors(&mut self, ctx: &Context, render_state: &mut RenderState) -> bool {
-        let mut file_changed = false;
+fn add_new_adjb(model: &mut ModelFolderState) {
+    let mut adj = AdjData {
+        entries: Vec::new(),
+    };
 
-        // TODO: Use some sort of trait to clean up repetitive code?
-        // The functions would take an additional ui parameter.
-        if let Some(folder_index) = self.ui_state.selected_folder_index {
-            if let Some(model) = self.models.get_mut(folder_index) {
-                // TODO: Group added state and implement the Editor trait.
-                if let Some(matl_index) = self.ui_state.open_matl {
-                    if let Some((name, Some(matl))) = model.model.matls.get_mut(matl_index) {
-                        let response = matl_editor(
-                            ctx,
-                            &model.folder_path,
-                            name,
-                            &mut self.ui_state.matl_editor,
-                            matl,
-                            find_file_mut(&mut model.model.modls, "model.numdlb"),
-                            &model.validation.matl_errors,
-                            &model.thumbnails,
-                            &self.default_thumbnails,
-                            render_state.shared_data.database(),
-                            &mut self.material_presets,
-                            &self.default_presets,
-                            self.red_checkerboard,
-                            self.yellow_checkerboard,
-                            self.preferences.dark_mode,
-                        );
-                        // TODO: This modifies the model.numdlb when renaming materials.
-                        response.set_changed(&mut model.changed.matls[matl_index]);
-                        file_changed |= response.changed;
-
-                        if !response.open {
-                            // Close the window.
-                            self.ui_state.open_matl = None;
-                        }
-
-                        // Update on change to avoid costly state changes every frame.
-                        if response.changed {
-                            // Only the model.numatb is rendered in the viewport for now.
-                            if name == "model.numatb" {
-                                // Reassign materials in case material or shader labels changed.
-                                // This is necessary for error checkerboards to display properly.
-                                // Perform a cheap clone to avoid lifetime issues.
-                                self.render_actions.push_back(RenderAction::Model(
-                                    RenderModelAction::UpdateMaterials {
-                                        model_index: folder_index,
-                                        modl: model.model.find_modl().cloned(),
-                                        matl: model.model.find_matl().cloned(),
-                                    },
-                                ));
-                            }
-                        }
-                    }
-                }
-
-                if open_editor::<MeshData>(
-                    ctx,
-                    model,
-                    &mut self.ui_state.open_mesh,
-                    &mut self.ui_state.mesh_editor,
-                    &mut self.render_actions,
-                    self.preferences.dark_mode,
-                ) {
-                    // The mesh editor has no high frequency edits (sliders), so reload on any change.
-                    self.render_actions
-                        .push_back(RenderAction::Model(RenderModelAction::Update(folder_index)));
-                    file_changed = true;
-                }
-
-                file_changed |= open_editor::<SkelData>(
-                    ctx,
-                    model,
-                    &mut self.ui_state.open_skel,
-                    &mut self.ui_state.skel_editor,
-                    &mut self.render_actions,
-                    self.preferences.dark_mode,
-                );
-
-                if open_editor::<ModlData>(
-                    ctx,
-                    model,
-                    &mut self.ui_state.open_modl,
-                    &mut self.ui_state.modl_editor,
-                    &mut self.render_actions,
-                    self.preferences.dark_mode,
-                ) {
-                    // Perform a cheap clone to avoid lifetime issues.
-                    self.render_actions.push_back(RenderAction::Model(
-                        RenderModelAction::UpdateMaterials {
-                            model_index: folder_index,
-                            modl: model.model.find_modl().cloned(),
-                            matl: model.model.find_matl().cloned(),
-                        },
-                    ));
-                    file_changed = true;
-                }
-
-                if open_editor::<HlpbData>(
-                    ctx,
-                    model,
-                    &mut self.ui_state.open_hlpb,
-                    &mut self.ui_state.hlpb_editor,
-                    &mut self.render_actions,
-                    self.preferences.dark_mode,
-                ) {
-                    // Reapply the animation constraints in the viewport.
-                    self.animation_state.should_update_animations = true;
-                    file_changed = true;
-                }
-
-                file_changed |= open_editor::<AdjData>(
-                    ctx,
-                    model,
-                    &mut self.ui_state.open_adj,
-                    &mut (),
-                    &mut self.render_actions,
-                    self.preferences.dark_mode,
-                );
-
-                if open_editor::<AnimData>(
-                    ctx,
-                    model,
-                    &mut self.ui_state.open_anim,
-                    &mut self.ui_state.anim_editor,
-                    &mut self.render_actions,
-                    self.preferences.dark_mode,
-                ) {
-                    // Reapply the animations in the viewport.
-                    self.animation_state.should_update_animations = true;
-                    file_changed = true;
-                }
-
-                if open_editor::<MeshExData>(
-                    ctx,
-                    model,
-                    &mut self.ui_state.open_meshex,
-                    &mut (),
-                    &mut self.render_actions,
-                    self.preferences.dark_mode,
-                ) {
-                    // MeshEx settings require reloading the render model.
-                    self.render_actions
-                        .push_back(RenderAction::Model(RenderModelAction::Update(folder_index)));
-                    file_changed = true;
-                }
-
-                if let Some(nutexb_index) = self.ui_state.open_nutexb {
-                    if let Some((name, Some(nutexb))) = model.model.nutexbs.get(nutexb_index) {
-                        if !nutexb_viewer(
-                            ctx,
-                            &folder_editor_title(&model.folder_path, name),
-                            &mut self.ui_state.nutexb,
-                            nutexb,
-                            &mut render_state.texture_render_settings,
-                        ) {
-                            // Close the window.
-                            self.ui_state.open_nutexb = None;
-                        }
-                    }
-                }
-            }
-        }
-
-        file_changed
-    }
-
-    pub fn max_final_frame_index(&self, render_state: &RenderState) -> f32 {
-        // Find the minimum number of frames to cover all animations.
-        // This should include stage animations like lighting and cameras.
-        self.animation_state
-            .animations
-            .iter()
-            .flat_map(|model_animations| {
-                model_animations
-                    .iter()
-                    .filter_map(|a| a.animation.as_ref())
-                    .filter_map(|anim_index| {
-                        let (_, anim) = AnimationIndex::get_animation(anim_index, &self.models)?;
-                        Some(anim.as_ref()?.final_frame_index)
-                    })
-            })
-            .chain(
-                render_state
-                    .lighting_data
-                    .light
-                    .as_ref()
-                    .map(|a| a.final_frame_index),
-            )
-            .chain(
-                render_state
-                    .camera_anim
-                    .as_ref()
-                    .map(|a| a.final_frame_index),
-            )
-            .fold(0.0, f32::max)
-    }
-
-    fn files_list(&mut self, ui: &mut Ui) {
-        ui.heading("Files");
-        ScrollArea::vertical()
-            .auto_shrink([false; 2])
-            .show(ui, |ui| {
-                let mut folder_to_remove = None;
-
-                for (folder_index, model) in self
-                    .models
-                    .iter_mut()
-                    .enumerate()
-                    .filter(|(_, model)| !model.model.is_empty())
-                {
-                    // TODO: Use folder icons for open vs closed.
-                    CollapsingHeader::new(folder_display_name(model))
-                        .id_salt(format!("folder.{folder_index}"))
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            show_folder_files(
-                                &mut self.ui_state,
-                                model,
-                                ui,
-                                folder_index,
-                                self.preferences.dark_mode,
-                            );
-                        })
-                        .header_response
-                        .on_hover_text(model.folder_path.to_string_lossy())
-                        .context_menu(|ui| {
-                            // Prevent adding a file that already exists.
-                            let mesh = model.model.find_mesh();
-                            let should_add_adjb =
-                                mesh.is_some() && model.model.find_adj().is_none();
-
-                            if ui
-                                .add_enabled(should_add_adjb, Button::new("Add model.adjb"))
-                                .clicked()
-                            {
-                                // Add a missing adjb file based on the mesh.
-                                // TODO: Disable if the file isn't required?
-                                let mut new_adj = AdjData {
-                                    entries: Vec::new(),
-                                };
-                                add_missing_adj_entries(
-                                    &mut new_adj,
-                                    &model.validation.adj_errors,
-                                    mesh,
-                                );
-                                model
-                                    .model
-                                    .adjs
-                                    .push(("model.adjb".to_owned(), Some(new_adj)));
-                                // Mark the new file as modified to prompt the user to save it.
-                                model.changed.adjs.push(true);
-                            }
-
-                            // Prevent adding a file that already exists.
-                            let mesh = model.model.find_mesh();
-                            let should_add_meshex =
-                                mesh.is_some() && model.model.find_meshex().is_none();
-
-                            if ui
-                                .add_enabled(should_add_meshex, Button::new("Add model.numshexb"))
-                                .clicked()
-                            {
-                                if let Some(mesh) = mesh {
-                                    let new_meshex = MeshExData::from_mesh_objects(&mesh.objects);
-                                    model
-                                        .model
-                                        .meshexes
-                                        .push(("model.numshexb".to_owned(), Some(new_meshex)));
-                                    // Mark the new file as modified to prompt the user to save it.
-                                    model.changed.meshexes.push(true);
-                                }
-                            }
-
-                            ui.separator();
-
-                            // Use "Remove" since this doesn't delete the folder on disk.
-                            if ui.button("Remove").clicked() {
-                                folder_to_remove = Some(folder_index);
-                            }
-                        });
-                }
-
-                if let Some(folder_to_remove) = folder_to_remove {
-                    if self.models.get(folder_to_remove).is_some() {
-                        self.models.remove(folder_to_remove);
-                    }
-                    self.render_actions
-                        .push_back(RenderAction::Model(RenderModelAction::Remove(
-                            folder_to_remove,
-                        )));
-                }
-            });
-
-        // Apply a pending nutexb rename outside of the model borrow above.
-        if self.ui_state.nutexb_editor.commit_rename {
-            self.ui_state.nutexb_editor.commit_rename = false;
-            if let Some((folder_index, file_index)) = self.ui_state.nutexb_editor.renaming.take() {
-                let new_name = self.ui_state.nutexb_editor.rename_text.trim().to_owned();
-                self.ui_state.nutexb_editor.rename_text.clear();
-                self.rename_nutexb(folder_index, file_index, new_name);
-            }
-        }
-    }
-
-    fn rename_nutexb(&mut self, folder_index: usize, file_index: usize, new_name: String) {
-        let model = match self.models.get_mut(folder_index) {
-            Some(model) => model,
-            None => return,
-        };
-
-        // Keep the extension consistent regardless of user input.
-        let new_stem = new_name
-            .strip_suffix(".nutexb")
-            .unwrap_or(&new_name)
-            .to_owned();
-        let new_file_name = format!("{new_stem}.nutexb");
-
-        let old_file_name = match model.model.nutexbs.get(file_index) {
-            Some((name, _)) => name.clone(),
-            None => return,
-        };
-
-        if new_file_name == old_file_name {
-            return;
-        }
-
-        // Avoid overwriting an existing texture.
-        if model
-            .model
-            .nutexbs
-            .iter()
-            .any(|(name, _)| name == &new_file_name)
-        {
-            ::log::error!("A nutexb named {new_file_name:?} already exists in this folder.");
-            return;
-        }
-
-        let old_path = model.folder_path.join(&old_file_name);
-        let new_path = model.folder_path.join(&new_file_name);
-
-        // Update the internal nutexb name so it matches the new file name.
-        if let Some((_, Some(nutexb))) = model.model.nutexbs.get_mut(file_index) {
-            nutexb.footer.string = new_stem.as_str().into();
-        }
-
-        // Persist the change to disk by renaming the file.
-        // Newly added files may not exist on disk yet, so write the data instead.
-        let disk_result = if old_path.exists() {
-            std::fs::rename(&old_path, &new_path).map_err(|e| e.to_string())
-        } else if let Some((_, Some(nutexb))) = model.model.nutexbs.get(file_index) {
-            nutexb.write_to_file(&new_path).map_err(|e| e.to_string())
-        } else {
-            Ok(())
-        };
-
-        if let Err(e) = disk_result {
-            ::log::error!("Failed to rename {old_file_name:?} to {new_file_name:?}: {e}");
-            return;
-        }
-
-        // Update the in memory file name and thumbnail label.
-        if let Some((name, _)) = model.model.nutexbs.get_mut(file_index) {
-            *name = new_file_name.clone();
-        }
-        if let Some(thumbnail) = model
-            .thumbnails
-            .iter_mut()
-            .find(|(name, _, _)| *name == old_file_name)
-        {
-            thumbnail.0 = new_file_name.clone();
-        }
-
-        // Update materials that reference the texture so they keep working.
-        // Texture parameters store names without the ".nutexb" extension.
-        let old_stem = old_file_name
-            .strip_suffix(".nutexb")
-            .unwrap_or(&old_file_name)
-            .to_owned();
-        for matl_index in 0..model.model.matls.len() {
-            let mut matl_changed = false;
-            if let Some((_, Some(matl))) = model.model.matls.get_mut(matl_index) {
-                for entry in &mut matl.entries {
-                    for texture in &mut entry.textures {
-                        if texture.data == old_stem {
-                            texture.data = new_stem.clone();
-                            matl_changed = true;
-                        }
-                    }
-                }
-            }
-            if matl_changed {
-                if let Some(changed) = model.changed.matls.get_mut(matl_index) {
-                    *changed = true;
-                }
-            }
-        }
-
-        ::log::info!("Renamed {old_file_name:?} to {new_file_name:?}");
-
-        // Rebuild the render model so textures and materials use the new name.
-        self.render_actions
-            .push_back(RenderAction::Model(RenderModelAction::Update(folder_index)));
-        self.should_validate_models = true;
-    }
-
-    fn bottom_panel(&mut self, ui: &mut Ui, render_state: &mut RenderState) {
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let final_frame_index = self.max_final_frame_index(render_state);
-            display_animation_bar(ui, &mut self.animation_state, final_frame_index);
-
-            // The next layout needs to be min since it's nested inside a centered layout.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                self.show_most_recent_log_message(ui);
-            });
-        });
-    }
-
-    fn show_most_recent_log_message(&mut self, ui: &mut Ui) {
-        // The layout is right to left, so add in reverse order.
-        if let Some((level, message)) = LOGGER.messages.lock().unwrap().last() {
-            if ui.add_sized([60.0, 30.0], Button::new("Logs")).clicked() {
-                self.ui_state.log_window_open = true;
-            }
-
-            // Clicking the message also opens the log window.
-            let abbreviated_message = message.get(..40).unwrap_or_default().to_string() + "...";
-            if ui
-                .add(egui::Label::new(abbreviated_message).sense(egui::Sense::click()))
-                .clicked()
+    // Add any missing required entries.
+    if let Some(modl) = model.model.find_modl()
+        && let Some(mesh) = model.model.find_mesh()
+    {
+        // TODO: Should this consider all matl files?
+        if let Some(matl) = model.model.find_matl() {
+            for entry in matl
+                .entries
+                .iter()
+                .filter(|e| e.material_label.contains("RENORMAL"))
             {
-                self.ui_state.log_window_open = true;
-            }
-
-            log_level_icon(ui, level);
-        }
-    }
-
-    fn right_panel(&mut self, ctx: &Context, ui: &mut Ui, render_state: &mut RenderState) {
-        ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut self.ui_state.right_panel_tab,
-                PanelTab::Mesh,
-                RichText::new("Meshes").heading(),
-            );
-            ui.selectable_value(
-                &mut self.ui_state.right_panel_tab,
-                PanelTab::Anim,
-                RichText::new("Animations").heading(),
-            );
-            ui.selectable_value(
-                &mut self.ui_state.right_panel_tab,
-                PanelTab::Swing,
-                RichText::new("Swing").heading(),
-            );
-            ui.selectable_value(
-                &mut self.ui_state.right_panel_tab,
-                PanelTab::Alts,
-                RichText::new("Recolors").heading(),
-            );
-            ui.selectable_value(
-                &mut self.ui_state.right_panel_tab,
-                PanelTab::Shared,
-                RichText::new("Shared").heading(),
-            );
-        });
-
-        ScrollArea::vertical()
-            .auto_shrink([false; 2])
-            .show(ui, |ui| match self.ui_state.right_panel_tab {
-                PanelTab::Mesh => mesh_list(ctx, self, ui, render_state),
-                PanelTab::Anim => anim_list(ctx, self, ui),
-                PanelTab::Swing => swing_list(ctx, self, ui),
-                PanelTab::Alts => crate::app::alts_list::alts_list(ctx, self, ui),
-                PanelTab::Shared => self.shared_panel(ctx, ui),
-            });
-    }
-
-    pub fn get_nutexb_to_render<'a>(
-        &self,
-        render_models: &'a [RenderModel],
-    ) -> Option<(
-        &'a wgpu::Texture,
-        &'a wgpu::TextureViewDimension,
-        (u32, u32, u32),
-    )> {
-        let folder_index = self.ui_state.selected_folder_index?;
-        let model = self.models.get(folder_index)?;
-        let render_model = render_models.get(folder_index)?;
-
-        // Assume file names are unique, so use the name instead of the index.
-        let (name, _) = model.model.nutexbs.get(self.ui_state.open_nutexb?)?;
-
-        render_model.get_texture(name).map(|(texture, dim)| {
-            (
-                texture,
-                dim,
-                (
-                    texture.width(),
-                    texture.height(),
-                    if *dim == wgpu::TextureViewDimension::D3 {
-                        texture.depth_or_array_layers()
-                    } else {
-                        1
-                    },
-                ),
-            )
-        })
-    }
-
-    fn shared_panel(&mut self, _ctx: &Context, ui: &mut Ui) {
-        ui.heading("Shared Files");
-
-        // Get the current selected folder to determine the base alt.
-        // Fall back to the first loaded model folder if none is explicitly selected.
-        // Also consider alt folders that contain textures (like c122) as valid for shared files.
-        let auto_folder_index = self.ui_state.selected_folder_index.or_else(|| {
-            self.models.iter().position(|m| {
-                m.is_model_folder()
-                    || (crate::app::alts_list::extract_alt_name(&m.folder_path).is_some()
-                        && !m.model.nutexbs.is_empty())
-            })
-        });
-
-        if let Some(folder_index) = auto_folder_index {
-            if let Some(model) = self.models.get(folder_index) {
-                // Check if this is either a full model folder or an alt folder with textures
-                if model.is_model_folder()
-                    || (crate::app::alts_list::extract_alt_name(&model.folder_path).is_some()
-                        && !model.model.nutexbs.is_empty())
-                {
-                    let model_alt_name =
-                        crate::app::alts_list::extract_alt_name(&model.folder_path);
-
-                    // Extract the mod root path (go up to the mod directory)
-                    if let Some(mod_root) = extract_mod_root_path(&model.folder_path) {
-                        self.ui_state.shared_state.mod_root_path = Some(mod_root.clone());
-
-                        // Extract alt name from path (e.g., c115 from the path)
-                        if let Some(alt_name) = model_alt_name {
-                            self.ui_state.shared_state.base_alt_name = Some(alt_name.clone());
-
-                            ui.label(format!("Shared files for: {}", alt_name));
-                            ui.label(format!("Mod root: {}", mod_root.display()));
-
-                            if ui.button("🔍 Scan & Load All Shared Files").clicked() {
-                                self.scan_and_load_shared_files_efficiently(
-                                    &mod_root,
-                                    &alt_name,
-                                    folder_index,
-                                );
-                            }
-
-                            if !self.ui_state.shared_state.found_shared_files.is_empty() {
-                                ui.separator();
-                                ui.label(format!(
-                                    "Loaded {} shared files:",
-                                    self.ui_state.shared_state.found_shared_files.len()
-                                ));
-
-                                // Show loaded files
-                                for shared_file in &self.ui_state.shared_state.found_shared_files {
-                                    ui.horizontal(|ui| {
-                                        ui.label(format!("📁 {}", shared_file.source_alt));
-                                        ui.label(format!("📄 {}", shared_file.file_name));
-                                        ui.label("✅ Loaded");
-                                    });
-                                }
-                            } else {
-                                ui.label("No shared files found. Click 'Scan & Load All Shared Files' to search and load.");
-                            }
-                        } else {
-                            ui.label("Could not determine alt name from path");
-                        }
-                    } else {
-                        ui.label("Could not find mod root directory");
-                    }
-                } else {
-                    ui.label("Please select a model folder to use shared files");
-                }
-            }
-        } else {
-            ui.label("No folder selected");
-        }
-    }
-
-    fn scan_and_load_shared_files_efficiently(
-        &mut self,
-        mod_root: &Path,
-        target_alt: &str,
-        folder_index: usize,
-    ) {
-        self.ui_state.shared_state.found_shared_files.clear();
-
-        let config_path = mod_root.join("config.json");
-        if !config_path.exists() {
-            return;
-        }
-
-        // Read and parse the config.json file
-        if let Ok(config_content) = std::fs::read_to_string(&config_path) {
-            if let Ok(config) = serde_json::from_str::<serde_json::Value>(&config_content) {
-                if let Some(share_to_added) =
-                    config.get("share-to-added").and_then(|v| v.as_object())
-                {
-                    if let Some(model) = self.models.get_mut(folder_index) {
-                        let mut files_loaded = 0;
-
-                        for (source_path, targets) in share_to_added {
-                            if let Some(targets_array) = targets.as_array() {
-                                // Check if our target alt is in the targets
-                                let is_target = targets_array.iter().any(|target| {
-                                    if let Some(target_str) = target.as_str() {
-                                        let path_components: Vec<&str> =
-                                            target_str.split('/').collect();
-                                        if path_components.len() >= 2 {
-                                            let extracted_alt =
-                                                path_components[path_components.len() - 2];
-                                            extracted_alt == target_alt
-                                        } else {
-                                            false
-                                        }
-                                    } else {
-                                        false
-                                    }
-                                });
-
-                                if is_target {
-                                    if let Some(source_alt) = extract_alt_from_path(source_path) {
-                                        if is_model_file(source_path) {
-                                            let file_name = source_path
-                                                .split('/')
-                                                .last()
-                                                .unwrap_or("")
-                                                .to_string();
-                                            let source_full_path =
-                                                mod_root.join(source_path.replace("/", "\\"));
-
-                                            // Only load if file exists and doesn't already exist in model
-                                            if source_full_path.exists() {
-                                                let file_extension =
-                                                    file_name.split('.').last().unwrap_or("");
-                                                let should_load = match file_extension {
-                                                    "nutexb" => !model
-                                                        .model
-                                                        .nutexbs
-                                                        .iter()
-                                                        .any(|(name, _)| name == &file_name),
-                                                    "numatb" => !model
-                                                        .model
-                                                        .matls
-                                                        .iter()
-                                                        .any(|(name, _)| name == &file_name),
-                                                    "numshb" => !model
-                                                        .model
-                                                        .meshes
-                                                        .iter()
-                                                        .any(|(name, _)| name == &file_name),
-                                                    "numdlb" => !model
-                                                        .model
-                                                        .modls
-                                                        .iter()
-                                                        .any(|(name, _)| name == &file_name),
-                                                    "nusktb" => !model
-                                                        .model
-                                                        .skels
-                                                        .iter()
-                                                        .any(|(name, _)| name == &file_name),
-                                                    _ => false,
-                                                };
-
-                                                if should_load {
-                                                    // Parse and load file efficiently
-                                                    let load_success = match file_extension {
-                                                        "nutexb" => {
-                                                            if let Ok(nutexb_file) =
-                                                                nutexb::NutexbFile::read_from_file(
-                                                                    &source_full_path,
-                                                                )
-                                                            {
-                                                                model.model.nutexbs.push((
-                                                                    file_name.clone(),
-                                                                    Some(nutexb_file),
-                                                                ));
-                                                                model.changed.nutexbs.push(true);
-                                                                true
-                                                            } else {
-                                                                false
-                                                            }
-                                                        }
-                                                        "numatb" => {
-                                                            if let Ok(matl_data) =
-                                                                MatlData::from_file(
-                                                                    &source_full_path,
-                                                                )
-                                                            {
-                                                                model.model.matls.push((
-                                                                    file_name.clone(),
-                                                                    Some(matl_data),
-                                                                ));
-                                                                model.changed.matls.push(true);
-                                                                true
-                                                            } else {
-                                                                false
-                                                            }
-                                                        }
-                                                        "numshb" => {
-                                                            if let Ok(mesh_data) =
-                                                                MeshData::from_file(
-                                                                    &source_full_path,
-                                                                )
-                                                            {
-                                                                model.model.meshes.push((
-                                                                    file_name.clone(),
-                                                                    Some(mesh_data),
-                                                                ));
-                                                                model.changed.meshes.push(true);
-                                                                true
-                                                            } else {
-                                                                false
-                                                            }
-                                                        }
-                                                        "numdlb" => {
-                                                            if let Ok(modl_data) =
-                                                                ModlData::from_file(
-                                                                    &source_full_path,
-                                                                )
-                                                            {
-                                                                model.model.modls.push((
-                                                                    file_name.clone(),
-                                                                    Some(modl_data),
-                                                                ));
-                                                                model.changed.modls.push(true);
-                                                                true
-                                                            } else {
-                                                                false
-                                                            }
-                                                        }
-                                                        "nusktb" => {
-                                                            if let Ok(skel_data) =
-                                                                SkelData::from_file(
-                                                                    &source_full_path,
-                                                                )
-                                                            {
-                                                                model.model.skels.push((
-                                                                    file_name.clone(),
-                                                                    Some(skel_data),
-                                                                ));
-                                                                model.changed.skels.push(true);
-                                                                true
-                                                            } else {
-                                                                false
-                                                            }
-                                                        }
-                                                        _ => false,
-                                                    };
-
-                                                    if load_success {
-                                                        files_loaded += 1;
-                                                    }
-                                                }
-
-                                                // Add to found files list for display
-                                                let shared_file = SharedFileInfo {
-                                                    source_path: source_path.clone(),
-                                                    target_path: format!("/{}/", target_alt),
-                                                    source_alt: source_alt.clone(),
-                                                    file_name,
-                                                };
-                                                self.ui_state
-                                                    .shared_state
-                                                    .found_shared_files
-                                                    .push(shared_file);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Trigger single render update after loading all files
-                        if files_loaded > 0 {
-                            self.render_actions.push_back(RenderAction::Model(
-                                RenderModelAction::Update(folder_index),
-                            ));
-                            self.should_update_thumbnails = true;
-                        }
-                    }
+                for (mesh_index, mesh) in mesh.objects.iter().enumerate().filter(|(_, m)| {
+                    modl.entries.iter().any(|e| {
+                        e.mesh_object_name == m.name
+                            && e.mesh_object_subindex == m.subindex
+                            && e.material_label == entry.material_label
+                    })
+                }) {
+                    adj.entries
+                        .push(AdjEntryData::from_mesh_object(mesh_index, mesh));
                 }
             }
         }
     }
 
-    fn load_shared_file(&mut self, shared_file: &SharedFileInfo, folder_index: usize) {
-        if let Some(mod_root) = &self.ui_state.shared_state.mod_root_path {
-            // Construct the full path to the source file
-            let source_full_path = mod_root.join(shared_file.source_path.replace("/", "\\"));
+    model.model.adjs.push(("model.adjb".to_owned(), Some(adj)));
 
-            if source_full_path.exists() {
-                // Load the file into the current model
-                if let Some(model) = self.models.get_mut(folder_index) {
-                    match shared_file.file_name.split('.').last() {
-                        Some("nutexb") => {
-                            // Load as nutexb - parse the file properly
-                            if let Ok(nutexb_file) =
-                                nutexb::NutexbFile::read_from_file(&source_full_path)
-                            {
-                                // Check if file already exists to avoid duplicates
-                                let file_exists = model
-                                    .model
-                                    .nutexbs
-                                    .iter()
-                                    .any(|(name, _)| name == &shared_file.file_name);
-                                if !file_exists {
-                                    // Add to nutexbs list
-                                    model
-                                        .model
-                                        .nutexbs
-                                        .push((shared_file.file_name.clone(), Some(nutexb_file)));
-                                    model.changed.nutexbs.push(true);
-
-                                    // Trigger render update
-                                    self.render_actions.push_back(RenderAction::Model(
-                                        RenderModelAction::Update(folder_index),
-                                    ));
-                                    self.should_update_thumbnails = true;
-                                }
-                            }
-                        }
-                        Some("numatb") => {
-                            // Load as material - parse the file properly
-                            if let Ok(matl_data) = MatlData::from_file(&source_full_path) {
-                                // Check if file already exists to avoid duplicates
-                                let file_exists = model
-                                    .model
-                                    .matls
-                                    .iter()
-                                    .any(|(name, _)| name == &shared_file.file_name);
-                                if !file_exists {
-                                    // Add to matls list
-                                    model
-                                        .model
-                                        .matls
-                                        .push((shared_file.file_name.clone(), Some(matl_data)));
-                                    model.changed.matls.push(true);
-
-                                    // Trigger render update
-                                    self.render_actions.push_back(RenderAction::Model(
-                                        RenderModelAction::UpdateMaterials {
-                                            model_index: folder_index,
-                                            modl: model.model.find_modl().cloned(),
-                                            matl: model.model.find_matl().cloned(),
-                                        },
-                                    ));
-                                }
-                            }
-                        }
-                        Some("numshb") => {
-                            // Load as mesh - parse the file properly
-                            if let Ok(mesh_data) = MeshData::from_file(&source_full_path) {
-                                // Check if file already exists to avoid duplicates
-                                let file_exists = model
-                                    .model
-                                    .meshes
-                                    .iter()
-                                    .any(|(name, _)| name == &shared_file.file_name);
-                                if !file_exists {
-                                    // Add to meshes list
-                                    model
-                                        .model
-                                        .meshes
-                                        .push((shared_file.file_name.clone(), Some(mesh_data)));
-                                    model.changed.meshes.push(true);
-
-                                    // Trigger render update
-                                    self.render_actions.push_back(RenderAction::Model(
-                                        RenderModelAction::Update(folder_index),
-                                    ));
-                                    self.should_update_thumbnails = true;
-                                }
-                            }
-                        }
-                        Some("numdlb") => {
-                            // Load as model - parse the file properly
-                            if let Ok(modl_data) = ModlData::from_file(&source_full_path) {
-                                // Check if file already exists to avoid duplicates
-                                let file_exists = model
-                                    .model
-                                    .modls
-                                    .iter()
-                                    .any(|(name, _)| name == &shared_file.file_name);
-                                if !file_exists {
-                                    // Add to modls list
-                                    model
-                                        .model
-                                        .modls
-                                        .push((shared_file.file_name.clone(), Some(modl_data)));
-                                    model.changed.modls.push(true);
-
-                                    // Trigger render update
-                                    self.render_actions.push_back(RenderAction::Model(
-                                        RenderModelAction::UpdateMaterials {
-                                            model_index: folder_index,
-                                            modl: model.model.find_modl().cloned(),
-                                            matl: model.model.find_matl().cloned(),
-                                        },
-                                    ));
-                                }
-                            }
-                        }
-                        Some("nusktb") => {
-                            // Load as skeleton - parse the file properly
-                            if let Ok(skel_data) = SkelData::from_file(&source_full_path) {
-                                // Check if file already exists to avoid duplicates
-                                let file_exists = model
-                                    .model
-                                    .skels
-                                    .iter()
-                                    .any(|(name, _)| name == &shared_file.file_name);
-                                if !file_exists {
-                                    // Add to skels list
-                                    model
-                                        .model
-                                        .skels
-                                        .push((shared_file.file_name.clone(), Some(skel_data)));
-                                    model.changed.skels.push(true);
-
-                                    // Trigger render update
-                                    self.render_actions.push_back(RenderAction::Model(
-                                        RenderModelAction::Update(folder_index),
-                                    ));
-                                    self.should_update_thumbnails = true;
-                                }
-                            }
-                        }
-                        _ => {
-                            // Handle other file types as needed
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn extract_mod_root_path(folder_path: &Path) -> Option<PathBuf> {
-    // Navigate up the directory tree to find the mod root
-    // The mod root should contain a config.json file
-    let mut current_path = folder_path.to_path_buf();
-
-    // Go up until we find a config.json file or reach the root
-    loop {
-        let config_path = current_path.join("config.json");
-        if config_path.exists() {
-            return Some(current_path);
-        }
-
-        if !current_path.pop() {
-            break;
-        }
-    }
-
-    None
-}
-
-fn extract_alt_from_path(path: &str) -> Option<String> {
-    // Extract alt name from path like "fighter/ganon/model/body/c104/alp_brolyz_001_col.nutexb"
-    let parts: Vec<&str> = path.split('/').collect();
-    for part in parts {
-        if part.starts_with('c')
-            && part.len() >= 2
-            && part.chars().skip(1).all(|c| c.is_ascii_digit())
-        {
-            return Some(part.to_string());
-        }
-    }
-    None
-}
-
-fn is_model_file(path: &str) -> bool {
-    // Check if the file is a model-related file (only textures and materials)
-    // Exclude motion/animation files like nuanmb, nurmdb, etc.
-    let extension = path.split('.').last().unwrap_or("");
-    matches!(
-        extension,
-        "nutexb" | "numatb" | "numshb" | "numdlb" | "nusktb"
-    )
-}
-
-fn find_file<'a, T>(files: &'a [(String, FileResult<T>)], name: &str) -> Option<&'a T> {
-    files
-        .iter()
-        .find(|(f, _)| f == name)
-        .and_then(|(_, m)| m.as_ref())
+    // Mark the new file as modified to prompt the user to save it.
+    model.changed.adjs.push(true);
 }
 
 fn find_file_mut<'a, T>(files: &'a mut [(String, FileResult<T>)], name: &str) -> Option<&'a mut T> {
@@ -2395,52 +1613,20 @@ pub fn warning_icon_text(name: &str) -> RichText {
     RichText::new("⚠ ".to_string() + name).color(WARNING_COLOR)
 }
 
-pub fn empty_icon(ui: &mut Ui) {
-    ui.allocate_space(egui::Vec2::new(ICON_SIZE, ICON_SIZE));
-}
-
-pub fn missing_icon(ui: &mut Ui) -> Response {
-    ui.add_sized(
-        [ICON_SIZE, ICON_SIZE],
-        Label::new(RichText::new("⚠").size(ICON_TEXT_SIZE)),
-    )
-}
-
-pub fn warning_icon(ui: &mut Ui) -> Response {
-    ui.add_sized(
-        [ICON_SIZE, ICON_SIZE],
-        Label::new(
-            RichText::new("⚠")
-                .strong()
-                .color(WARNING_COLOR)
-                .size(ICON_TEXT_SIZE),
-        ),
-    )
-}
-
-pub fn display_validation_errors<E: std::fmt::Display>(ui: &mut Ui, errors: &[E]) {
+pub fn display_validation_errors<'a, E>(ui: &mut Ui, errors: impl Iterator<Item = &'a E>)
+where
+    E: std::fmt::Display + 'a,
+{
     for error in errors {
         ui.horizontal(|ui| {
             // TODO: Add severity levels?
             warning_icon(ui);
-            ui.label(format!("{error}"));
+            ui.label(error.to_string());
         });
     }
 }
 
-pub fn error_icon(ui: &mut Ui) -> Response {
-    ui.add_sized(
-        [ICON_SIZE, ICON_SIZE],
-        Label::new(
-            RichText::new("⚠")
-                .strong()
-                .color(ERROR_COLOR)
-                .size(ICON_TEXT_SIZE),
-        ),
-    )
-}
-
-fn mesh_list(ctx: &Context, app: &mut SsbhApp, ui: &mut Ui, render_state: &mut RenderState) {
+fn mesh_list(app: &mut SsbhApp, ui: &mut Ui, render_state: &mut RenderState) {
     // Don't show non model folders like animation or texture folders.
     for (i, folder) in app
         .models
@@ -2451,7 +1637,7 @@ fn mesh_list(ctx: &Context, app: &mut SsbhApp, ui: &mut Ui, render_state: &mut R
         let id = ui.make_persistent_id("meshlist").with(i);
 
         // Allow programmatically toggling the open state of each folder.
-        let mut state = CollapsingState::load_with_default_open(ctx, id, true);
+        let mut state = CollapsingState::load_with_default_open(ui, id, true);
         state.set_open(folder.is_meshlist_open);
         state
             .show_header(ui, |ui| {
@@ -2481,21 +1667,21 @@ fn mesh_list(ctx: &Context, app: &mut SsbhApp, ui: &mut Ui, render_state: &mut R
                     });
                 }
             });
-        let state = CollapsingState::load_with_default_open(ctx, id, true);
+        let state = CollapsingState::load_with_default_open(ui, id, true);
         folder.is_meshlist_open = state.is_open();
     }
 }
 
-fn log_level_icon(ui: &mut Ui, level: &::log::Level) {
+fn log_level_icon(ui: &mut Ui, level: &log::Level) {
     match level {
-        ::log::Level::Error => {
-            ui.label(egui::RichText::new("🔴").size(12.0));
+        log::Level::Error => {
+            error_icon(ui);
         }
-        ::log::Level::Warn => {
-            ui.label(egui::RichText::new("🟡").size(12.0));
+        log::Level::Warn => {
+            warning_icon(ui);
         }
-        ::log::Level::Info => (),
-        ::log::Level::Debug => (),
-        ::log::Level::Trace => (),
+        log::Level::Info => (),
+        log::Level::Debug => (),
+        log::Level::Trace => (),
     }
 }

@@ -1,4 +1,4 @@
-use crate::{thumbnail::TextureDimension, FileResult};
+use crate::{FileResult, thumbnail::TextureDimension};
 use approx::relative_eq;
 use nutexb::{NutexbFile, NutexbFormat};
 use ssbh_data::{
@@ -16,19 +16,21 @@ use thiserror::Error;
 
 // TODO: Add a severity level to differentiate warnings vs errors.
 #[derive(Default)]
-pub struct ModelValidationErrors {
-    pub mesh_errors: Vec<MeshValidationError>,
-    pub meshex_errors: Vec<MeshExValidationError>,
-    pub skel_errors: Vec<SkelValidationError>,
-    pub matl_errors: Vec<MatlValidationError>,
-    pub modl_errors: Vec<ModlValidationError>,
-    pub adj_errors: Vec<AdjValidationError>,
-    pub anim_errors: Vec<AnimValidationError>,
-    pub hlpb_errors: Vec<HlpbValidationError>,
-    pub nutexb_errors: Vec<NutexbValidationError>,
+pub struct ModelFolderValidationErrors {
+    // Store errors based on the file index.
+    // Use a map since some files may not have errors.
+    pub mesh_errors: BTreeMap<usize, Vec<MeshValidationError>>,
+    pub meshex_errors: BTreeMap<usize, Vec<MeshExValidationError>>,
+    pub skel_errors: BTreeMap<usize, Vec<SkelValidationError>>,
+    pub matl_errors: BTreeMap<usize, Vec<MatlValidationError>>,
+    pub modl_errors: BTreeMap<usize, Vec<ModlValidationError>>,
+    pub adj_errors: BTreeMap<usize, Vec<AdjValidationError>>,
+    pub anim_errors: BTreeMap<usize, Vec<AnimValidationError>>,
+    pub hlpb_errors: BTreeMap<usize, Vec<HlpbValidationError>>,
+    pub nutexb_errors: BTreeMap<usize, Vec<NutexbValidationError>>,
 }
 
-impl ModelValidationErrors {
+impl ModelFolderValidationErrors {
     pub fn from_model<'a, 'b>(
         model: &'b ModelFolder,
         shader_database: &ShaderDatabase,
@@ -40,50 +42,87 @@ impl ModelValidationErrors {
         // Each validation check may add errors to multiple related files.
         let mut validation = Self::default();
 
-        let mesh = model.find_mesh();
-        if let Some(mesh) = mesh {
-            validate_mesh_subindices(&mut validation, mesh);
-            validate_mesh_vertex_weights(&mut validation, mesh);
+        let mesh = find_mesh(model);
+        if let Some((mesh_index, mesh)) = mesh {
+            validate_mesh_subindices(&mut validation, mesh_index, mesh);
+            validate_mesh_vertex_weights(&mut validation, mesh_index, mesh);
         }
 
-        let modl = model.find_modl();
-        let matl = model.find_matl();
+        let modl = find_modl(model);
 
-        if let Some(modl) = modl {
-            validate_modl_entries(&mut validation, modl, matl, mesh);
+        if let Some((modl_index, modl)) = modl {
+            for matl in model.matls.iter().filter_map(|(_, m)| m.as_ref()) {
+                // TODO: This should only validate model.numatb?
+                validate_modl_entries(&mut validation, modl_index, modl, Some(matl), mesh);
+            }
         }
 
-        if let Some(matl) = matl {
-            validate_required_attributes(&mut validation, matl, modl, mesh, shader_database);
-            validate_shader_labels(&mut validation, matl, shader_database);
-            validate_wrap_mode_tiling(&mut validation, matl, modl, mesh);
-            validate_texture_format_usage(&mut validation, matl, &model.nutexbs);
-            validate_premultiplied_blend(&mut validation, matl, shader_database);
+        for (i, matl) in model
+            .matls
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, m))| Some((i, m.as_ref()?)))
+        {
+            validate_required_attributes(&mut validation, i, matl, modl, mesh, shader_database);
+            validate_shader_labels(&mut validation, i, matl, shader_database);
+            validate_wrap_mode_tiling(&mut validation, i, matl, modl, mesh);
+            validate_texture_format_usage(&mut validation, i, matl, &model.nutexbs);
+            validate_premultiplied_blend(&mut validation, i, matl, shader_database);
             validate_texture_dimensions(
                 &mut validation,
+                i,
                 matl,
                 &model.nutexbs,
                 default_texture_names.clone(),
             );
             validate_texture_assignments(
                 &mut validation,
+                i,
                 matl,
                 &model.nutexbs,
-                default_texture_names,
+                default_texture_names.clone(),
             );
             validate_renormal_material_entries(
                 &mut validation,
+                i,
                 matl,
-                model.find_adj(),
+                find_adj(model),
                 model.find_modl(),
                 mesh,
             );
-            validate_material_labels(&mut validation, matl);
-            validate_sampler_anisotropy(&mut validation, matl);
+            validate_material_labels(&mut validation, i, matl);
+            validate_sampler_anisotropy(&mut validation, i, matl);
         }
 
         validation
     }
+}
+
+fn find_mesh(model: &ModelFolder) -> Option<(usize, &MeshData)> {
+    model
+        .meshes
+        .iter()
+        .enumerate()
+        .find(|(_, (f, _))| f == "model.numshb")
+        .and_then(|(i, (_, m))| Some((i, m.as_ref()?)))
+}
+
+fn find_modl(model: &ModelFolder) -> Option<(usize, &ModlData)> {
+    model
+        .modls
+        .iter()
+        .enumerate()
+        .find(|(_, (f, _))| f == "model.numdlb")
+        .and_then(|(i, (_, m))| Some((i, m.as_ref()?)))
+}
+
+fn find_adj(model: &ModelFolder) -> Option<(usize, &AdjData)> {
+    model
+        .adjs
+        .iter()
+        .enumerate()
+        .find(|(_, (f, _))| f == "model.adjb")
+        .and_then(|(i, (_, m))| Some((i, m.as_ref()?)))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -101,14 +140,18 @@ impl std::fmt::Display for MeshValidationError {
 // TODO: Check for unsupported vertex attribute names?
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum MeshValidationErrorKind {
-    #[error("Mesh {mesh_name:?} is missing attributes {missing_attributes:?} required by assigned material {material_label:?}.")]
+    #[error(
+        "Mesh {mesh_name:?} is missing attributes {missing_attributes:?} required by assigned material {material_label:?}."
+    )]
     MissingRequiredVertexAttributes {
         mesh_name: String,
         material_label: String,
         missing_attributes: Vec<String>,
     },
 
-    #[error("Mesh {mesh_name:?} repeats subindex {subindex}. Meshes with the same name must have unique subindices.")]
+    #[error(
+        "Mesh {mesh_name:?} repeats subindex {subindex}. Meshes with the same name must have unique subindices."
+    )]
     DuplicateSubindex { mesh_name: String, subindex: u64 },
 
     #[error(
@@ -146,7 +189,9 @@ impl std::fmt::Display for MatlValidationError {
 
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum MatlValidationErrorKind {
-    #[error("Mesh {mesh_name:?} is missing attributes {missing_attributes:?} required by assigned material {material_label:?}.")]
+    #[error(
+        "Mesh {mesh_name:?} is missing attributes {missing_attributes:?} required by assigned material {material_label:?}."
+    )]
     MissingRequiredVertexAttributes {
         material_label: String,
         mesh_name: String,
@@ -168,7 +213,9 @@ pub enum MatlValidationErrorKind {
     },
 
     // TODO: Add severity levels and make this the highest severity.
-    #[error("Texture {texture:?} for material {material_label:?} has dimensions {actual:?}, but {param_id} requires {expected:?}.")]
+    #[error(
+        "Texture {texture:?} for material {material_label:?} has dimensions {actual:?}, but {param_id} requires {expected:?}."
+    )]
     UnexpectedTextureDimension {
         material_label: String,
         param_id: ParamId,
@@ -206,7 +253,9 @@ Use wrap mode Repeat if the texture should tile.",
         samplers: Vec<ParamId>,
     },
 
-    #[error("Shader label {shader_label:?} for material {material_label:?} is not a valid shader label.")]
+    #[error(
+        "Shader label {shader_label:?} for material {material_label:?} is not a valid shader label."
+    )]
     InvalidShaderLabel {
         material_label: String,
         shader_label: String,
@@ -247,7 +296,9 @@ impl std::fmt::Display for ModlValidationError {
 
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum ModlValidationErrorKind {
-    #[error("Modl entry assigns to mesh {mesh_object_name:?} not found in the model.numshb. Ensure the name and subindex are correct.")]
+    #[error(
+        "Modl entry assigns to mesh {mesh_object_name:?} not found in the model.numshb. Ensure the name and subindex are correct."
+    )]
     InvalidMeshObject {
         mesh_object_name: String,
         mesh_object_subindex: usize,
@@ -293,7 +344,7 @@ pub enum NutexbValidationError {
         }
     )]
     FormatInvalidForUsage {
-        nutexb: String,
+        nutexb: String, // TODO: store index instead to accurately validate duplicate names?
         format: NutexbFormat,
         param: ParamId,
     },
@@ -315,14 +366,15 @@ impl Display for MeshExValidationError {
 }
 
 fn validate_required_attributes(
-    validation: &mut ModelValidationErrors,
+    validation: &mut ModelFolderValidationErrors,
+    matl_index: usize,
     matl: &MatlData,
-    modl: Option<&ModlData>,
-    mesh: Option<&MeshData>,
+    modl: Option<(usize, &ModlData)>,
+    mesh: Option<(usize, &MeshData)>,
     shader_database: &ShaderDatabase,
 ) {
     // Both the modl and mesh should be present to determine material assignments.
-    if let (Some(modl), Some(mesh)) = (modl, mesh) {
+    if let (Some((_, modl)), Some((mesh_index, mesh))) = (modl, mesh) {
         for (entry_index, entry) in matl.entries.iter().enumerate() {
             if let Some(program) = shader_database.get(&entry.shader_label) {
                 for (i, o) in mesh.objects.iter().enumerate().filter(|(_, o)| {
@@ -354,7 +406,11 @@ fn validate_required_attributes(
                                 missing_attributes: missing_attributes.clone(),
                             },
                         };
-                        validation.matl_errors.push(matl_error);
+                        validation
+                            .matl_errors
+                            .entry(matl_index)
+                            .or_default()
+                            .push(matl_error);
 
                         let mesh_error = MeshValidationError {
                             mesh_object_index: i,
@@ -364,7 +420,11 @@ fn validate_required_attributes(
                                 missing_attributes,
                             },
                         };
-                        validation.mesh_errors.push(mesh_error);
+                        validation
+                            .mesh_errors
+                            .entry(mesh_index)
+                            .or_default()
+                            .push(mesh_error);
                     }
                 }
             }
@@ -373,7 +433,8 @@ fn validate_required_attributes(
 }
 
 fn validate_shader_labels(
-    validation: &mut ModelValidationErrors,
+    validation: &mut ModelFolderValidationErrors,
+    matl_index: usize,
     matl: &MatlData,
     shader_database: &ShaderDatabase,
 ) {
@@ -386,33 +447,40 @@ fn validate_shader_labels(
                     shader_label: entry.shader_label.clone(),
                 },
             };
-            validation.matl_errors.push(error);
+            validation
+                .matl_errors
+                .entry(matl_index)
+                .or_default()
+                .push(error);
         }
     }
 }
 
 fn validate_premultiplied_blend(
-    validation: &mut ModelValidationErrors,
+    validation: &mut ModelFolderValidationErrors,
+    matl_index: usize,
     matl: &MatlData,
     shader_database: &ShaderDatabase,
 ) {
     for (entry_index, entry) in matl.entries.iter().enumerate() {
-        if let Some(program) = shader_database.get(&entry.shader_label) {
-            if let Some(blend_state) = entry.blend_states.first() {
-                if program.premultiplied
-                    && blend_state.data.source_color == BlendFactor::SourceAlpha
-                {
-                    // This will square the src alpha and probably isn't intentional.
-                    let error = MatlValidationError {
-                        entry_index,
-                        kind: MatlValidationErrorKind::PremultipliedShaderSrcAlpha {
-                            material_label: entry.material_label.clone(),
-                            shader_label: entry.shader_label.clone(),
-                        },
-                    };
-                    validation.matl_errors.push(error);
-                }
-            }
+        if let Some(program) = shader_database.get(&entry.shader_label)
+            && let Some(blend_state) = entry.blend_states.first()
+            && program.premultiplied
+            && blend_state.data.source_color == BlendFactor::SourceAlpha
+        {
+            // This will square the src alpha and probably isn't intentional.
+            let error = MatlValidationError {
+                entry_index,
+                kind: MatlValidationErrorKind::PremultipliedShaderSrcAlpha {
+                    material_label: entry.material_label.clone(),
+                    shader_label: entry.shader_label.clone(),
+                },
+            };
+            validation
+                .matl_errors
+                .entry(matl_index)
+                .or_default()
+                .push(error);
         }
     }
 }
@@ -429,13 +497,14 @@ fn is_cube(param: ParamId) -> bool {
 }
 
 fn validate_wrap_mode_tiling(
-    validation: &mut ModelValidationErrors,
+    validation: &mut ModelFolderValidationErrors,
+    matl_index: usize,
     matl: &MatlData,
-    modl: Option<&ModlData>,
-    mesh: Option<&MeshData>,
+    modl: Option<(usize, &ModlData)>,
+    mesh: Option<(usize, &MeshData)>,
 ) {
     // Both the modl and mesh should be present to determine material assignments.
-    if let (Some(modl), Some(mesh)) = (modl, mesh) {
+    if let (Some((_, modl)), Some((_, mesh))) = (modl, mesh) {
         for (entry_index, entry) in matl.entries.iter().enumerate() {
             for (_, o) in mesh.objects.iter().enumerate().filter(|(_, o)| {
                 modl.entries
@@ -486,7 +555,11 @@ fn validate_wrap_mode_tiling(
                             samplers,
                         },
                     };
-                    validation.matl_errors.push(matl_error);
+                    validation
+                        .matl_errors
+                        .entry(matl_index)
+                        .or_default()
+                        .push(matl_error);
                 }
             }
         }
@@ -533,18 +606,26 @@ fn get_uv_range(data: &VectorData) -> (f32, f32, f32, f32) {
 }
 
 fn validate_texture_format_usage(
-    validation: &mut ModelValidationErrors,
+    validation: &mut ModelFolderValidationErrors,
+    matl_index: usize,
     matl: &MatlData,
     nutexbs: &[(String, FileResult<NutexbFile>)],
 ) {
     for (entry_index, entry) in matl.entries.iter().enumerate() {
         for texture in &entry.textures {
-            if let Some((f, Some(nutexb))) = nutexbs.iter().find(|(f, _)| {
-                Path::new(f)
-                    .with_extension("")
-                    .as_os_str()
-                    .eq_ignore_ascii_case(&texture.data)
-            }) {
+            if let Some((nutexb_index, nutexb_name, Some(nutexb))) =
+                nutexbs.iter().enumerate().find_map(|(i, (f, n))| {
+                    if Path::new(f)
+                        .with_extension("")
+                        .as_os_str()
+                        .eq_ignore_ascii_case(&texture.data)
+                    {
+                        Some((i, f, n))
+                    } else {
+                        None
+                    }
+                })
+            {
                 // Check for sRGB mismatches.
                 if expects_srgb(texture.param_id) != is_srgb(nutexb.footer.image_format) {
                     let error = MatlValidationError {
@@ -552,18 +633,26 @@ fn validate_texture_format_usage(
                         kind: MatlValidationErrorKind::UnexpectedTextureFormat {
                             material_label: entry.material_label.clone(),
                             param_id: texture.param_id,
-                            nutexb: f.clone(),
+                            nutexb: nutexb_name.clone(),
                             format: nutexb.footer.image_format,
                         },
                     };
-                    validation.matl_errors.push(error);
+                    validation
+                        .matl_errors
+                        .entry(matl_index)
+                        .or_default()
+                        .push(error);
 
                     let error = NutexbValidationError::FormatInvalidForUsage {
-                        nutexb: f.clone(),
+                        nutexb: nutexb_name.clone(),
                         format: nutexb.footer.image_format,
                         param: texture.param_id,
                     };
-                    validation.nutexb_errors.push(error);
+                    validation
+                        .nutexb_errors
+                        .entry(nutexb_index)
+                        .or_default()
+                        .push(error);
                 }
             }
         }
@@ -571,7 +660,8 @@ fn validate_texture_format_usage(
 }
 
 fn validate_texture_assignments<'a, 'b>(
-    validation: &mut ModelValidationErrors,
+    validation: &mut ModelFolderValidationErrors,
+    matl_index: usize,
     matl: &MatlData,
     nutexbs: &'b [(String, FileResult<NutexbFile>)],
     default_textures: impl Iterator<Item = (&'a String, TextureDimension)> + Clone,
@@ -611,13 +701,18 @@ fn validate_texture_assignments<'a, 'b>(
                     textures,
                 },
             };
-            validation.matl_errors.push(error);
+            validation
+                .matl_errors
+                .entry(matl_index)
+                .or_default()
+                .push(error);
         }
     }
 }
 
 fn validate_texture_dimensions<'a>(
-    validation: &mut ModelValidationErrors,
+    validation: &mut ModelFolderValidationErrors,
+    matl_index: usize,
     matl: &MatlData,
     nutexbs: &'a [(String, FileResult<NutexbFile>)],
     default_textures: impl Iterator<Item = (&'a String, TextureDimension)> + Clone,
@@ -649,7 +744,11 @@ fn validate_texture_dimensions<'a>(
                             actual,
                         },
                     };
-                    validation.matl_errors.push(error);
+                    validation
+                        .matl_errors
+                        .entry(matl_index)
+                        .or_default()
+                        .push(error);
                 }
             }
         }
@@ -657,11 +756,12 @@ fn validate_texture_dimensions<'a>(
 }
 
 fn validate_renormal_material_entries(
-    validation: &mut ModelValidationErrors,
+    validation: &mut ModelFolderValidationErrors,
+    matl_index: usize,
     matl: &MatlData,
-    adj: Option<&AdjData>,
+    adj: Option<(usize, &AdjData)>,
     modl: Option<&ModlData>,
-    mesh: Option<&MeshData>,
+    mesh: Option<(usize, &MeshData)>,
 ) {
     // TODO: Is this check case sensitive?
     for (entry_index, entry) in matl
@@ -670,54 +770,71 @@ fn validate_renormal_material_entries(
         .enumerate()
         .filter(|(_, e)| e.material_label.contains("RENORMAL"))
     {
-        if let Some(adj) = adj {
-            if let Some(modl) = modl {
-                if let Some(mesh) = mesh {
-                    for (mesh_index, mesh) in mesh.objects.iter().enumerate().filter(|(_, m)| {
-                        modl.entries.iter().any(|e| {
-                            e.mesh_object_name == m.name
-                                && e.mesh_object_subindex == m.subindex
-                                && e.material_label == entry.material_label
-                        })
-                    }) {
-                        if !adj
-                            .entries
-                            .iter()
-                            .any(|a| a.mesh_object_index == mesh_index)
-                        {
-                            let error = MatlValidationError {
-                                entry_index,
-                                kind:
-                                    MatlValidationErrorKind::RenormalMaterialMissingMeshAdjEntry {
-                                        material_label: entry.material_label.clone(),
-                                        mesh_name: mesh.name.clone(),
-                                    },
-                            };
-                            validation.matl_errors.push(error);
-
-                            let error = AdjValidationError::MissingRenormalEntry {
-                                mesh_object_index: mesh_index,
-                                mesh_name: mesh.name.clone(),
-                                material_label: entry.material_label.clone(),
-                            };
-                            validation.adj_errors.push(error);
-                        }
-                    }
-                }
-            }
-        } else {
-            let error = MatlValidationError {
+        if adj.is_none() {
+            // The model.adjb should be present if any RENORMAL materials are used.
+            let matl_error = MatlValidationError {
                 entry_index,
                 kind: MatlValidationErrorKind::RenormalMaterialMissingAdj {
                     material_label: entry.material_label.clone(),
                 },
             };
-            validation.matl_errors.push(error);
+            validation
+                .matl_errors
+                .entry(matl_index)
+                .or_default()
+                .push(matl_error);
+        }
+
+        if let Some(modl) = modl
+            && let Some((_, mesh)) = mesh
+        {
+            for (mesh_index, mesh) in mesh.objects.iter().enumerate().filter(|(_, m)| {
+                modl.entries.iter().any(|e| {
+                    e.mesh_object_name == m.name
+                        && e.mesh_object_subindex == m.subindex
+                        && e.material_label == entry.material_label
+                })
+            }) {
+                let adj_error = AdjValidationError::MissingRenormalEntry {
+                    mesh_object_index: mesh_index,
+                    mesh_name: mesh.name.clone(),
+                    material_label: entry.material_label.clone(),
+                };
+
+                if let Some((adj_index, adj)) = adj
+                    && !adj
+                        .entries
+                        .iter()
+                        .any(|a| a.mesh_object_index == mesh_index)
+                {
+                    let matl_error = MatlValidationError {
+                        entry_index,
+                        kind: MatlValidationErrorKind::RenormalMaterialMissingMeshAdjEntry {
+                            material_label: entry.material_label.clone(),
+                            mesh_name: mesh.name.clone(),
+                        },
+                    };
+                    validation
+                        .matl_errors
+                        .entry(matl_index)
+                        .or_default()
+                        .push(matl_error);
+                    validation
+                        .adj_errors
+                        .entry(adj_index)
+                        .or_default()
+                        .push(adj_error);
+                }
+            }
         }
     }
 }
 
-fn validate_material_labels(validation: &mut ModelValidationErrors, matl: &MatlData) {
+fn validate_material_labels(
+    validation: &mut ModelFolderValidationErrors,
+    matl_index: usize,
+    matl: &MatlData,
+) {
     let mut labels = HashSet::new();
     for (entry_index, entry) in matl.entries.iter().enumerate() {
         if !labels.insert(&entry.material_label) {
@@ -727,12 +844,20 @@ fn validate_material_labels(validation: &mut ModelValidationErrors, matl: &MatlD
                     material_label: entry.material_label.clone(),
                 },
             };
-            validation.matl_errors.push(error);
+            validation
+                .matl_errors
+                .entry(matl_index)
+                .or_default()
+                .push(error);
         }
     }
 }
 
-fn validate_sampler_anisotropy(validation: &mut ModelValidationErrors, matl: &MatlData) {
+fn validate_sampler_anisotropy(
+    validation: &mut ModelFolderValidationErrors,
+    matl_index: usize,
+    matl: &MatlData,
+) {
     for (entry_index, entry) in matl.entries.iter().enumerate() {
         for s in &entry.samplers {
             if s.data.max_anisotropy != ssbh_data::matl_data::MaxAnisotropy::One
@@ -746,7 +871,11 @@ fn validate_sampler_anisotropy(validation: &mut ModelValidationErrors, matl: &Ma
                         param_id: s.param_id,
                     },
                 };
-                validation.matl_errors.push(error);
+                validation
+                    .matl_errors
+                    .entry(matl_index)
+                    .or_default()
+                    .push(error);
             }
         }
     }
@@ -777,7 +906,11 @@ fn is_srgb(format: NutexbFormat) -> bool {
     )
 }
 
-fn validate_mesh_subindices(validation: &mut ModelValidationErrors, mesh: &MeshData) {
+fn validate_mesh_subindices(
+    validation: &mut ModelFolderValidationErrors,
+    mesh_index: usize,
+    mesh: &MeshData,
+) {
     // Subindices for mesh objects with the same name should be unique.
     // This ensures material and vertex weights can be properly assigned.
     let mut subindices_by_name = HashMap::new();
@@ -794,12 +927,20 @@ fn validate_mesh_subindices(validation: &mut ModelValidationErrors, mesh: &MeshD
                     subindex: o.subindex,
                 },
             };
-            validation.mesh_errors.push(error);
+            validation
+                .mesh_errors
+                .entry(mesh_index)
+                .or_default()
+                .push(error);
         }
     }
 }
 
-fn validate_mesh_vertex_weights(validation: &mut ModelValidationErrors, mesh: &MeshData) {
+fn validate_mesh_vertex_weights(
+    validation: &mut ModelFolderValidationErrors,
+    mesh_index: usize,
+    mesh: &MeshData,
+) {
     for (i, o) in mesh.objects.iter().enumerate() {
         let mut has_zero_weights = false;
 
@@ -828,7 +969,11 @@ fn validate_mesh_vertex_weights(validation: &mut ModelValidationErrors, mesh: &M
                     mesh_name: o.name.clone(),
                 },
             };
-            validation.mesh_errors.push(error);
+            validation
+                .mesh_errors
+                .entry(mesh_index)
+                .or_default()
+                .push(error);
         }
 
         if has_zero_weights {
@@ -838,7 +983,11 @@ fn validate_mesh_vertex_weights(validation: &mut ModelValidationErrors, mesh: &M
                     mesh_name: o.name.clone(),
                 },
             };
-            validation.mesh_errors.push(error);
+            validation
+                .mesh_errors
+                .entry(mesh_index)
+                .or_default()
+                .push(error);
         }
 
         if weight_count_by_vertex.values().any(|c| *c > 4) {
@@ -848,16 +997,21 @@ fn validate_mesh_vertex_weights(validation: &mut ModelValidationErrors, mesh: &M
                     mesh_name: o.name.clone(),
                 },
             };
-            validation.mesh_errors.push(error);
+            validation
+                .mesh_errors
+                .entry(mesh_index)
+                .or_default()
+                .push(error);
         }
     }
 }
 
 fn validate_modl_entries(
-    validation: &mut ModelValidationErrors,
+    validation: &mut ModelFolderValidationErrors,
+    modl_index: usize,
     modl: &ModlData,
     matl: Option<&MatlData>,
-    mesh: Option<&MeshData>,
+    mesh: Option<(usize, &MeshData)>,
 ) {
     if let Some(matl) = matl {
         for (entry_index, entry) in modl.entries.iter().enumerate() {
@@ -872,12 +1026,16 @@ fn validate_modl_entries(
                         material_label: entry.material_label.clone(),
                     },
                 };
-                validation.modl_errors.push(error);
+                validation
+                    .modl_errors
+                    .entry(modl_index)
+                    .or_default()
+                    .push(error);
             }
         }
     }
 
-    if let Some(mesh) = mesh {
+    if let Some((_, mesh)) = mesh {
         for (entry_index, entry) in modl.entries.iter().enumerate() {
             if !mesh.objects.iter().any(|o| {
                 o.name == entry.mesh_object_name && o.subindex == entry.mesh_object_subindex
@@ -889,7 +1047,11 @@ fn validate_modl_entries(
                         mesh_object_subindex: entry.mesh_object_subindex as usize,
                     },
                 };
-                validation.modl_errors.push(error);
+                validation
+                    .modl_errors
+                    .entry(modl_index)
+                    .or_default()
+                    .push(error);
             }
         }
     }
@@ -951,6 +1113,211 @@ mod tests {
     }
 
     #[test]
+    fn format_mesh_errors() {
+        assert_eq!(
+            r#"Mesh "mesh" is missing attributes ["a", "b"] required by assigned material "mat"."#,
+            MeshValidationErrorKind::MissingRequiredVertexAttributes {
+                mesh_name: "mesh".to_string(),
+                material_label: "mat".to_string(),
+                missing_attributes: vec!["a".to_string(), "b".to_string()]
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Mesh "mesh" repeats subindex 0. Meshes with the same name must have unique subindices."#,
+            MeshValidationErrorKind::DuplicateSubindex {
+                mesh_name: "mesh".to_string(),
+                subindex: 0
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Vertex weights for mesh "mesh" are not normalized. Vertex weights should sum to 1.0."#,
+            MeshValidationErrorKind::VertexWeightsNotNormalized {
+                mesh_name: "mesh".to_string()
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Mesh "mesh" has vertex weights with a weight of 0.0 that can be removed."#,
+            MeshValidationErrorKind::VertexWeightsZero {
+                mesh_name: "mesh".to_string(),
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Mesh "mesh" has vertices with more than 4 weights and may not deform as expected in game."#,
+            MeshValidationErrorKind::MoreThan4WeightsPerVertex {
+                mesh_name: "mesh".to_string(),
+            }
+            .to_string()
+        );
+    }
+
+    #[test]
+    fn format_matl_errors() {
+        assert_eq!(
+            r#"Mesh "mesh" is missing attributes ["a", "b"] required by assigned material "mat"."#,
+            MatlValidationErrorKind::MissingRequiredVertexAttributes {
+                mesh_name: "mesh".to_string(),
+                material_label: "mat".to_string(),
+                missing_attributes: vec!["a".to_string(), "b".to_string()]
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Texture "tex" for material "mat" has format BC5Unorm, but Texture0 expects an sRGB format."#,
+            MatlValidationErrorKind::UnexpectedTextureFormat {
+                material_label: "mat".to_string(),
+                param_id: ParamId::Texture0,
+                nutexb: "tex".to_string(),
+                format: NutexbFormat::BC5Unorm
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Texture "tex" for material "mat" has format BC7Srgb, but Texture4 does not expect an sRGB format."#,
+            MatlValidationErrorKind::UnexpectedTextureFormat {
+                material_label: "mat".to_string(),
+                param_id: ParamId::Texture4,
+                nutexb: "tex".to_string(),
+                format: NutexbFormat::BC7Srgb
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Texture "tex" for material "mat" has dimensions Texture2d, but Texture7 requires TextureCube."#,
+            MatlValidationErrorKind::UnexpectedTextureDimension {
+                material_label: "mat".to_string(),
+                param_id: ParamId::Texture7,
+                texture: "tex".to_string(),
+                expected: TextureDimension::TextureCube,
+                actual: TextureDimension::Texture2d,
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Textures ["a", "b"] for material "mat" are missing."#,
+            MatlValidationErrorKind::MissingTextures {
+                material_label: "mat".to_string(),
+                textures: vec!["a".to_string(), "b".to_string()]
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Mesh "mesh" has the RENORMAL material "mat" but no corresponding entry in the model.adjb."#,
+            MatlValidationErrorKind::RenormalMaterialMissingMeshAdjEntry {
+                material_label: "mat".to_string(),
+                mesh_name: "mesh".to_string()
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Material "mat" is a RENORMAL material, but the model.adjb file is missing."#,
+            MatlValidationErrorKind::RenormalMaterialMissingAdj {
+                material_label: "mat".to_string(),
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Samplers [Sampler0, Sampler1] for material "mat" will clamp UV coordinates for mesh "mesh".
+Use wrap mode Repeat if the texture should tile."#,
+            MatlValidationErrorKind::WrapModeClampsUvs {
+                material_label: "mat".to_string(),
+                mesh_name: "mesh".to_string(),
+                samplers: vec![ParamId::Sampler0, ParamId::Sampler1]
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Shader label "shader" for material "mat" is not a valid shader label."#,
+            MatlValidationErrorKind::InvalidShaderLabel {
+                material_label: "mat".to_string(),
+                shader_label: "shader".to_string()
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Material "mat" uses Source Color "SourceAlpha", but shader "shader" already premultiplies alpha.
+Use a Source Color of "One" or use a shader that does not premultiply alpha."#,
+            MatlValidationErrorKind::PremultipliedShaderSrcAlpha {
+                material_label: "mat".to_string(),
+                shader_label: "shader".to_string()
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"The material label "mat" is already used by another material. Material names should be unique."#,
+            MatlValidationErrorKind::DuplicateMaterialLabel {
+                material_label: "mat".to_string(),
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Material "mat" enables anisotropic filtering for Sampler0 with filter mode Nearest. Set anisotropy to None or use only linear filter modes."#,
+            MatlValidationErrorKind::SamplerAnisotropyNonLinearFilterMode {
+                material_label: "mat".to_string(),
+                param_id: ParamId::Sampler0,
+            }
+            .to_string()
+        );
+    }
+
+    #[test]
+    fn format_modl_errors() {
+        assert_eq!(
+            r#"Modl entry assigns to mesh "mesh" not found in the model.numshb. Ensure the name and subindex are correct."#,
+            ModlValidationErrorKind::InvalidMeshObject {
+                mesh_object_name: "mesh".to_string(),
+                mesh_object_subindex: 1
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Modl entry assigns a material "mat" not found in the model.numatb."#,
+            ModlValidationErrorKind::InvalidMaterial {
+                material_label: "mat".to_string()
+            }
+            .to_string()
+        );
+    }
+
+    #[test]
+    fn format_adj_errors() {
+        assert_eq!(
+            r#"Missing entry for mesh "mesh" with the RENORMAL material "mat"."#,
+            AdjValidationError::MissingRenormalEntry {
+                mesh_object_index: 0,
+                mesh_name: "mesh".to_string(),
+                material_label: "mat".to_string()
+            }
+            .to_string()
+        );
+    }
+
+    #[test]
+    fn format_nutexb_errors() {
+        assert_eq!(
+            r#"Texture "tex" has format BC7Unorm, but Texture0 expects an sRGB format."#,
+            NutexbValidationError::FormatInvalidForUsage {
+                nutexb: "tex".to_string(),
+                format: NutexbFormat::BC7Unorm,
+                param: ParamId::Texture0
+            }
+            .to_string()
+        );
+        assert_eq!(
+            r#"Texture "tex" has format BC7Srgb, but Texture4 does not expect an sRGB format."#,
+            NutexbValidationError::FormatInvalidForUsage {
+                nutexb: "tex".to_string(),
+                format: NutexbFormat::BC7Srgb,
+                param: ParamId::Texture4
+            }
+            .to_string()
+        );
+    }
+
+    #[test]
     fn required_attributes_all_missing() {
         let shader_database = ShaderDatabase::new();
         let matl = MatlData {
@@ -993,12 +1360,13 @@ mod tests {
             }],
         };
 
-        let mut validation = ModelValidationErrors::default();
+        let mut validation = ModelFolderValidationErrors::default();
         validate_required_attributes(
             &mut validation,
+            1,
             &matl,
-            Some(&modl),
-            Some(&mesh),
+            Some((0, &modl)),
+            Some((0, &mesh)),
             &shader_database,
         );
 
@@ -1011,7 +1379,7 @@ mod tests {
                     missing_attributes: vec!["map1".to_owned(), "uvSet".to_owned()]
                 }
             }],
-            validation.matl_errors
+            validation.matl_errors[&1]
         );
 
         assert_eq!(
@@ -1023,17 +1391,7 @@ mod tests {
                     missing_attributes: vec!["map1".to_owned(), "uvSet".to_owned()]
                 }
             }],
-            validation.mesh_errors
-        );
-
-        assert_eq!(
-            r#"Mesh "object1" is missing attributes ["map1", "uvSet"] required by assigned material "a"."#,
-            format!("{}", validation.matl_errors[0])
-        );
-
-        assert_eq!(
-            r#"Mesh "object1" is missing attributes ["map1", "uvSet"] required by assigned material "a"."#,
-            format!("{}", validation.mesh_errors[0])
+            validation.mesh_errors[&0]
         );
     }
 
@@ -1079,8 +1437,15 @@ mod tests {
             }],
         };
 
-        let mut validation = ModelValidationErrors::default();
-        validate_renormal_material_entries(&mut validation, &matl, None, Some(&modl), Some(&mesh));
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_renormal_material_entries(
+            &mut validation,
+            1,
+            &matl,
+            None,
+            Some(&modl),
+            Some((0, &mesh)),
+        );
 
         assert_eq!(
             vec![MatlValidationError {
@@ -1089,12 +1454,7 @@ mod tests {
                     material_label: "RENORMAL_a".to_owned(),
                 }
             }],
-            validation.matl_errors
-        );
-
-        assert_eq!(
-            r#"Material "RENORMAL_a" is a RENORMAL material, but the model.adjb file is missing."#,
-            format!("{}", validation.matl_errors[0])
+            validation.matl_errors[&1]
         );
     }
 
@@ -1179,13 +1539,14 @@ mod tests {
             }],
         };
 
-        let mut validation = ModelValidationErrors::default();
+        let mut validation = ModelFolderValidationErrors::default();
         validate_renormal_material_entries(
             &mut validation,
+            1,
             &matl,
-            Some(&adj),
+            Some((0, &adj)),
             Some(&modl),
-            Some(&mesh),
+            Some((0, &mesh)),
         );
 
         assert_eq!(
@@ -1196,12 +1557,7 @@ mod tests {
                     mesh_name: "object1".to_owned()
                 }
             }],
-            validation.matl_errors
-        );
-
-        assert_eq!(
-            r#"Mesh "object1" has the RENORMAL material "RENORMAL_a" but no corresponding entry in the model.adjb."#,
-            format!("{}", validation.matl_errors[0])
+            validation.matl_errors[&1]
         );
 
         assert_eq!(
@@ -1210,12 +1566,7 @@ mod tests {
                 mesh_name: "object1".to_owned(),
                 material_label: "RENORMAL_a".to_owned()
             }],
-            validation.adj_errors
-        );
-
-        assert_eq!(
-            r#"Missing entry for mesh "object1" with the RENORMAL material "RENORMAL_a"."#,
-            format!("{}", validation.adj_errors[0])
+            validation.adj_errors[&0]
         );
     }
 
@@ -1252,8 +1603,8 @@ mod tests {
             ("texture4".to_owned(), Some(nutexb(NutexbFormat::BC2Srgb))),
         ];
 
-        let mut validation = ModelValidationErrors::default();
-        validate_texture_format_usage(&mut validation, &matl, &textures);
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_texture_format_usage(&mut validation, 1, &matl, &textures);
 
         assert_eq!(
             vec![
@@ -1276,41 +1627,24 @@ mod tests {
                     }
                 }
             ],
-            validation.matl_errors
+            validation.matl_errors[&1]
         );
 
         assert_eq!(
-            r#"Texture "texture0" for material "a" has format BC1Unorm, but Texture0 expects an sRGB format."#,
-            format!("{}", validation.matl_errors[0])
+            vec![NutexbValidationError::FormatInvalidForUsage {
+                nutexb: "texture0".to_owned(),
+                param: ParamId::Texture0,
+                format: NutexbFormat::BC1Unorm
+            },],
+            validation.nutexb_errors[&0]
         );
         assert_eq!(
-            r#"Texture "texture4" for material "a" has format BC2Srgb, but Texture4 does not expect an sRGB format."#,
-            format!("{}", validation.matl_errors[1])
-        );
-
-        assert_eq!(
-            vec![
-                NutexbValidationError::FormatInvalidForUsage {
-                    nutexb: "texture0".to_owned(),
-                    param: ParamId::Texture0,
-                    format: NutexbFormat::BC1Unorm
-                },
-                NutexbValidationError::FormatInvalidForUsage {
-                    nutexb: "texture4".to_owned(),
-                    param: ParamId::Texture4,
-                    format: NutexbFormat::BC2Srgb
-                }
-            ],
-            validation.nutexb_errors
-        );
-
-        assert_eq!(
-            r#"Texture "texture0" has format BC1Unorm, but Texture0 expects an sRGB format."#,
-            format!("{}", validation.nutexb_errors[0])
-        );
-        assert_eq!(
-            r#"Texture "texture4" has format BC2Srgb, but Texture4 does not expect an sRGB format."#,
-            format!("{}", validation.nutexb_errors[1])
+            vec![NutexbValidationError::FormatInvalidForUsage {
+                nutexb: "texture4".to_owned(),
+                param: ParamId::Texture4,
+                format: NutexbFormat::BC2Srgb
+            }],
+            validation.nutexb_errors[&1]
         );
     }
 
@@ -1355,9 +1689,10 @@ mod tests {
             ("texture4".to_owned(), Some(nutexb(NutexbFormat::BC7Unorm))),
         ];
 
-        let mut validation = ModelValidationErrors::default();
+        let mut validation = ModelFolderValidationErrors::default();
         validate_texture_assignments(
             &mut validation,
+            1,
             &matl,
             &textures,
             [(
@@ -1375,12 +1710,7 @@ mod tests {
                     textures: vec!["texture0".to_owned(), "texture1".to_owned()],
                 }
             },],
-            validation.matl_errors
-        );
-
-        assert_eq!(
-            r#"Textures ["texture0", "texture1"] for material "a" are missing."#,
-            format!("{}", validation.matl_errors[0])
+            validation.matl_errors[&1]
         );
     }
 
@@ -1424,9 +1754,10 @@ mod tests {
             ("texture7".to_owned(), Some(nutexb(NutexbFormat::BC2Srgb))),
         ];
 
-        let mut validation = ModelValidationErrors::default();
+        let mut validation = ModelFolderValidationErrors::default();
         validate_texture_dimensions(
             &mut validation,
+            1,
             &matl,
             &textures,
             [(
@@ -1469,20 +1800,7 @@ mod tests {
                     }
                 }
             ],
-            validation.matl_errors
-        );
-
-        assert_eq!(
-            r#"Texture "texture0" for material "a" has dimensions TextureCube, but Texture0 requires Texture2d."#,
-            format!("{}", validation.matl_errors[0])
-        );
-        assert_eq!(
-            r##"Texture "#replace_cubemap" for material "a" has dimensions TextureCube, but Texture1 requires Texture2d."##,
-            format!("{}", validation.matl_errors[1])
-        );
-        assert_eq!(
-            r#"Texture "texture7" for material "a" has dimensions Texture2d, but Texture7 requires TextureCube."#,
-            format!("{}", validation.matl_errors[2])
+            validation.matl_errors[&1]
         );
     }
 
@@ -1515,8 +1833,8 @@ mod tests {
             ],
         };
 
-        let mut validation = ModelValidationErrors::default();
-        validate_mesh_subindices(&mut validation, &mesh);
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_mesh_subindices(&mut validation, 0, &mesh);
 
         assert_eq!(
             vec![MeshValidationError {
@@ -1526,12 +1844,7 @@ mod tests {
                     subindex: 0
                 }
             }],
-            validation.mesh_errors
-        );
-
-        assert_eq!(
-            r#"Mesh "a" repeats subindex 0. Meshes with the same name must have unique subindices."#,
-            format!("{}", validation.mesh_errors[0])
+            validation.mesh_errors[&0]
         );
     }
 
@@ -1624,8 +1937,14 @@ mod tests {
             }],
         };
 
-        let mut validation = ModelValidationErrors::default();
-        validate_wrap_mode_tiling(&mut validation, &matl, Some(&modl), Some(&mesh));
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_wrap_mode_tiling(
+            &mut validation,
+            1,
+            &matl,
+            Some((0, &modl)),
+            Some((0, &mesh)),
+        );
 
         // Sampler3 isn't included since bake1 UVs are still in range.
         assert_eq!(
@@ -1637,12 +1956,7 @@ mod tests {
                     samplers: vec![ParamId::Sampler0, ParamId::Sampler4],
                 }
             }],
-            validation.matl_errors
-        );
-
-        assert_eq!(
-            "Samplers [Sampler0, Sampler4] for material \"a\" will clamp UV coordinates for mesh \"object1\".\nUse wrap mode Repeat if the texture should tile.",
-            format!("{}", validation.matl_errors[0])
+            validation.matl_errors[&1]
         );
     }
 
@@ -1699,8 +2013,14 @@ mod tests {
             }],
         };
 
-        let mut validation = ModelValidationErrors::default();
-        validate_wrap_mode_tiling(&mut validation, &matl, Some(&modl), Some(&mesh));
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_wrap_mode_tiling(
+            &mut validation,
+            1,
+            &matl,
+            Some((0, &modl)),
+            Some((0, &mesh)),
+        );
 
         assert!(validation.matl_errors.is_empty());
     }
@@ -1739,8 +2059,8 @@ mod tests {
             ],
         };
 
-        let mut validation = ModelValidationErrors::default();
-        validate_shader_labels(&mut validation, &matl, &shader_database);
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_shader_labels(&mut validation, 1, &matl, &shader_database);
 
         assert_eq!(
             vec![MatlValidationError {
@@ -1750,12 +2070,7 @@ mod tests {
                     shader_label: "SFX_PBS_777002000800824f_opaque".to_owned()
                 }
             }],
-            validation.matl_errors
-        );
-
-        assert_eq!(
-            r#"Shader label "SFX_PBS_777002000800824f_opaque" for material "b" is not a valid shader label."#,
-            format!("{}", validation.matl_errors[0])
+            validation.matl_errors[&1]
         );
     }
 
@@ -1804,8 +2119,8 @@ mod tests {
             ],
         };
 
-        let mut validation = ModelValidationErrors::default();
-        validate_material_labels(&mut validation, &matl);
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_material_labels(&mut validation, 1, &matl);
 
         assert_eq!(
             vec![MatlValidationError {
@@ -1814,12 +2129,7 @@ mod tests {
                     material_label: "a".to_owned()
                 }
             }],
-            validation.matl_errors
-        );
-
-        assert_eq!(
-            r#"The material label "a" is already used by another material. Material names should be unique."#,
-            format!("{}", validation.matl_errors[0])
+            validation.matl_errors[&1]
         );
     }
 
@@ -1870,8 +2180,8 @@ mod tests {
             }],
         };
 
-        let mut validation = ModelValidationErrors::default();
-        validate_sampler_anisotropy(&mut validation, &matl);
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_sampler_anisotropy(&mut validation, 1, &matl);
 
         assert_eq!(
             vec![MatlValidationError {
@@ -1881,12 +2191,7 @@ mod tests {
                     param_id: ParamId::Sampler0
                 }
             }],
-            validation.matl_errors
-        );
-
-        assert_eq!(
-            r#"Material "a" enables anisotropic filtering for Sampler0 with filter mode Nearest. Set anisotropy to None or use only linear filter modes."#,
-            format!("{}", validation.matl_errors[0])
+            validation.matl_errors[&1]
         );
     }
 
@@ -1918,8 +2223,8 @@ mod tests {
             }],
         };
 
-        let mut validation = ModelValidationErrors::default();
-        validate_premultiplied_blend(&mut validation, &matl, &shader_database);
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_premultiplied_blend(&mut validation, 1, &matl, &shader_database);
 
         assert_eq!(
             vec![MatlValidationError {
@@ -1929,13 +2234,7 @@ mod tests {
                     shader_label: "SFX_PBS_0100000008018269_sort".to_owned()
                 }
             }],
-            validation.matl_errors
-        );
-
-        assert_eq!(
-            r#"Material "a" uses Source Color "SourceAlpha", but shader "SFX_PBS_0100000008018269_sort" already premultiplies alpha.
-Use a Source Color of "One" or use a shader that does not premultiply alpha."#,
-            format!("{}", validation.matl_errors[0])
+            validation.matl_errors[&1]
         );
     }
 
@@ -1967,8 +2266,8 @@ Use a Source Color of "One" or use a shader that does not premultiply alpha."#,
             }],
         };
 
-        let mut validation = ModelValidationErrors::default();
-        validate_premultiplied_blend(&mut validation, &matl, &shader_database);
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_premultiplied_blend(&mut validation, 1, &matl, &shader_database);
 
         assert!(validation.matl_errors.is_empty());
     }
@@ -2001,8 +2300,8 @@ Use a Source Color of "One" or use a shader that does not premultiply alpha."#,
             }],
         };
 
-        let mut validation = ModelValidationErrors::default();
-        validate_premultiplied_blend(&mut validation, &matl, &shader_database);
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_premultiplied_blend(&mut validation, 1, &matl, &shader_database);
 
         assert!(validation.matl_errors.is_empty());
     }
@@ -2061,8 +2360,8 @@ Use a Source Color of "One" or use a shader that does not premultiply alpha."#,
             ],
         };
 
-        let mut validation = ModelValidationErrors::default();
-        validate_modl_entries(&mut validation, &modl, Some(&matl), Some(&mesh));
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_modl_entries(&mut validation, 0, &modl, Some(&matl), Some((0, &mesh)));
 
         // Check each kind of invalid assignment.
         assert_eq!(
@@ -2088,20 +2387,7 @@ Use a Source Color of "One" or use a shader that does not premultiply alpha."#,
                     }
                 }
             ],
-            validation.modl_errors
-        );
-
-        assert_eq!(
-            r#"Modl entry assigns a material "b" not found in the model.numatb."#,
-            format!("{}", validation.modl_errors[0])
-        );
-        assert_eq!(
-            r#"Modl entry assigns to mesh "object1" not found in the model.numshb. Ensure the name and subindex are correct."#,
-            format!("{}", validation.modl_errors[1])
-        );
-        assert_eq!(
-            r#"Modl entry assigns to mesh "object2" not found in the model.numshb. Ensure the name and subindex are correct."#,
-            format!("{}", validation.modl_errors[2])
+            validation.modl_errors[&0]
         );
     }
 
@@ -2140,8 +2426,8 @@ Use a Source Color of "One" or use a shader that does not premultiply alpha."#,
             ],
         };
 
-        let mut validation = ModelValidationErrors::default();
-        validate_mesh_vertex_weights(&mut validation, &mesh);
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_mesh_vertex_weights(&mut validation, 0, &mesh);
 
         assert!(validation.mesh_errors.is_empty());
     }
@@ -2178,8 +2464,8 @@ Use a Source Color of "One" or use a shader that does not premultiply alpha."#,
             ],
         };
 
-        let mut validation = ModelValidationErrors::default();
-        validate_mesh_vertex_weights(&mut validation, &mesh);
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_mesh_vertex_weights(&mut validation, 0, &mesh);
 
         assert_eq!(
             vec![MeshValidationError {
@@ -2188,12 +2474,7 @@ Use a Source Color of "One" or use a shader that does not premultiply alpha."#,
                     mesh_name: "a".to_owned(),
                 }
             }],
-            validation.mesh_errors
-        );
-
-        assert_eq!(
-            r#"Vertex weights for mesh "a" are not normalized. Vertex weights should sum to 1.0."#,
-            format!("{}", validation.mesh_errors[0])
+            validation.mesh_errors[&0]
         );
     }
 
@@ -2229,8 +2510,8 @@ Use a Source Color of "One" or use a shader that does not premultiply alpha."#,
             ],
         };
 
-        let mut validation = ModelValidationErrors::default();
-        validate_mesh_vertex_weights(&mut validation, &mesh);
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_mesh_vertex_weights(&mut validation, 0, &mesh);
 
         assert_eq!(
             vec![MeshValidationError {
@@ -2239,12 +2520,7 @@ Use a Source Color of "One" or use a shader that does not premultiply alpha."#,
                     mesh_name: "a".to_owned(),
                 }
             }],
-            validation.mesh_errors
-        );
-
-        assert_eq!(
-            r#"Mesh "a" has vertex weights with a weight of 0.0 that can be removed."#,
-            format!("{}", validation.mesh_errors[0])
+            validation.mesh_errors[&0]
         );
     }
 
@@ -2277,8 +2553,8 @@ Use a Source Color of "One" or use a shader that does not premultiply alpha."#,
             ],
         };
 
-        let mut validation = ModelValidationErrors::default();
-        validate_mesh_vertex_weights(&mut validation, &mesh);
+        let mut validation = ModelFolderValidationErrors::default();
+        validate_mesh_vertex_weights(&mut validation, 0, &mesh);
 
         assert_eq!(
             vec![MeshValidationError {
@@ -2287,12 +2563,7 @@ Use a Source Color of "One" or use a shader that does not premultiply alpha."#,
                     mesh_name: "a".to_owned(),
                 }
             }],
-            validation.mesh_errors
-        );
-
-        assert_eq!(
-            r#"Mesh "a" has vertices with more than 4 weights and may not deform as expected in game."#,
-            format!("{}", validation.mesh_errors[0])
+            validation.mesh_errors[&0]
         );
     }
 }

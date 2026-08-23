@@ -1,9 +1,15 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::{
-    adj_icon, anim_icon, display_validation_errors, empty_icon, hlpb_icon, matl_icon, mesh_icon,
-    missing_icon, skel_icon, warning_icon, warning_icon_text, UiState, ERROR_COLOR, ICON_SIZE,
+    ERROR_COLOR, ICON_SIZE, UiState, display_validation_errors,
+    icon::{
+        adj_icon, anim_icon, empty_icon, hlpb_icon, matl_icon, mesh_icon, missing_icon, skel_icon,
+        warning_icon,
+    },
+    warning_icon_text,
 };
-use crate::{validation::MatlValidationErrorKind, FileResult, ModelFolderState};
-use egui::{load::SizedTexture, Button, Response, RichText, Ui};
+use crate::{FileResult, ModelFolderState, validation::MatlValidationErrorKind};
+use egui::{Button, Response, RichText, Ui, load::SizedTexture};
 
 pub fn show_folder_files(
     ui_state: &mut UiState,
@@ -26,7 +32,6 @@ pub fn show_folder_files(
         &mut ui_state.selected_folder_index,
         &mut ui_state.open_mesh,
         required_file("model.numshb"),
-        Some("model.numshb"),
         &model.validation.mesh_errors,
         |ui| mesh_icon(ui, dark_mode),
     );
@@ -38,7 +43,6 @@ pub fn show_folder_files(
         &mut ui_state.selected_folder_index,
         &mut ui_state.open_skel,
         required_file("model.nusktb"),
-        Some("model.nusktb"),
         &model.validation.skel_errors,
         |ui| skel_icon(ui, dark_mode),
     );
@@ -50,7 +54,6 @@ pub fn show_folder_files(
         &mut ui_state.selected_folder_index,
         &mut ui_state.open_hlpb,
         None,
-        Some("model.nuhlpb"),
         &model.validation.hlpb_errors,
         |ui| hlpb_icon(ui, dark_mode),
     );
@@ -62,7 +65,6 @@ pub fn show_folder_files(
         &mut ui_state.selected_folder_index,
         &mut ui_state.open_matl,
         required_file("model.numatb"),
-        Some("model.numatb"),
         &model.validation.matl_errors,
         |ui| matl_icon(ui, dark_mode),
     );
@@ -74,7 +76,6 @@ pub fn show_folder_files(
         &mut ui_state.selected_folder_index,
         &mut ui_state.open_modl,
         required_file("model.numdlb"),
-        Some("model.numdlb"),
         &model.validation.modl_errors,
         |ui| mesh_icon(ui, dark_mode),
     );
@@ -86,7 +87,6 @@ pub fn show_folder_files(
         &mut ui_state.selected_folder_index,
         &mut ui_state.open_adj,
         None,
-        Some("model.adjb"),
         &model.validation.adj_errors,
         |ui| adj_icon(ui, dark_mode),
     );
@@ -97,7 +97,6 @@ pub fn show_folder_files(
         folder_index,
         &mut ui_state.selected_folder_index,
         &mut ui_state.open_anim,
-        None,
         None,
         &model.validation.anim_errors,
         |ui| anim_icon(ui, dark_mode),
@@ -110,7 +109,6 @@ pub fn show_folder_files(
         &mut ui_state.selected_folder_index,
         &mut ui_state.open_meshex,
         None,
-        Some("model.numshexb"),
         &model.validation.meshex_errors,
         |ui| mesh_icon(ui, dark_mode),
     );
@@ -133,23 +131,19 @@ fn list_nutexb_files(
     selected_file_index: &mut Option<usize>,
     nutexb_editor: &mut crate::app::NutexbEditorState,
 ) {
-    // Show missing textures required by the matl.
-    for e in &model.validation.matl_errors {
+    // Show missing textures required by any matl only once.
+    let mut missing_textures = BTreeSet::new();
+    for e in model.validation.matl_errors.values().flatten() {
         if let MatlValidationErrorKind::MissingTextures { textures, .. } = &e.kind {
-            for texture in textures {
-                missing_nutexb(ui, texture);
-            }
+            missing_textures.extend(textures.iter().filter(|t| !t.is_empty()));
         }
     }
-    for (i, (file, _)) in model.model.nutexbs.iter().enumerate() {
-        // TODO: Avoid collect?
-        let validation_errors: Vec<_> = model
-            .validation
-            .nutexb_errors
-            .iter()
-            .filter(|e| e.name() == file)
-            .collect();
 
+    for texture in missing_textures {
+        missing_nutexb(ui, texture);
+    }
+
+    for (i, (file, _)) in model.model.nutexbs.iter().enumerate() {
         ui.horizontal(|ui| {
             if let Some((_, thumbnail, _)) =
                 model.thumbnails.iter().find(|(name, _, _)| name == file)
@@ -165,7 +159,6 @@ fn list_nutexb_files(
             }
 
             if nutexb_editor.renaming == Some((folder_index, i)) {
-                // Show an inline text edit for renaming the file.
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut nutexb_editor.rename_text)
                         .desired_width(150.0)
@@ -176,9 +169,7 @@ fn list_nutexb_files(
 
                 let confirm = ui.button("✔").on_hover_text("Confirm rename").clicked();
                 let cancel = ui.button("✖").on_hover_text("Cancel").clicked();
-
-                let enter =
-                    response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
 
                 if (confirm || enter) && !nutexb_editor.rename_text.trim().is_empty() {
@@ -188,8 +179,8 @@ fn list_nutexb_files(
                     nutexb_editor.rename_text.clear();
                 }
             } else {
-                let response = if !validation_errors.is_empty() {
-                    file_button_with_errors(ui, file, &validation_errors)
+                let response = if let Some(errors) = model.validation.nutexb_errors.get(&i) {
+                    file_button_with_errors(ui, file, errors.iter())
                 } else {
                     ui.button(file)
                 };
@@ -222,7 +213,7 @@ fn missing_nutexb(ui: &mut Ui, name: &str) {
     })
     .response
     .on_hover_text(format!(
-        "Missing texture {name:?} required by model.numatb. Include this file or fix the texture assignment."
+        "Missing texture {name:?} required by a .numatb file. Include this file or fix the texture assignment."
     ));
 }
 
@@ -234,8 +225,7 @@ fn list_files<T, E: std::fmt::Display, F: Fn(&mut Ui) -> Response>(
     selected_folder_index: &mut Option<usize>,
     selected_file_index: &mut Option<usize>,
     required_file: Option<&'static str>,
-    validation_file: Option<&'static str>,
-    validation_errors: &[E],
+    validation_errors: &BTreeMap<usize, Vec<E>>,
     file_icon: F,
 ) {
     // TODO: Should this be a grid instead?
@@ -245,12 +235,8 @@ fn list_files<T, E: std::fmt::Display, F: Fn(&mut Ui) -> Response>(
                 Some(_) => {
                     file_icon(ui);
 
-                    // Assume only the required file is validated for now.
-                    // This excludes files like metamon_model.numatb.
-                    let response = if !validation_errors.is_empty()
-                        && Some(name.as_str()) == validation_file
-                    {
-                        file_button_with_errors(ui, name, validation_errors)
+                    let response = if let Some(errors) = validation_errors.get(&i) {
+                        file_button_with_errors(ui, name, errors.iter())
                     } else {
                         ui.button(name)
                     };
@@ -277,18 +263,21 @@ fn list_files<T, E: std::fmt::Display, F: Fn(&mut Ui) -> Response>(
             }
         });
     }
-    if let Some(required_file) = required_file {
-        if !files.iter().any(|(f, _)| f == required_file) {
-            missing_file(ui, required_file);
-        }
+    if let Some(required_file) = required_file
+        && !files.iter().any(|(f, _)| f == required_file)
+    {
+        missing_file(ui, required_file);
     }
 }
 
-fn file_button_with_errors<E: std::fmt::Display>(
+fn file_button_with_errors<'a, E>(
     ui: &mut Ui,
     name: &str,
-    validation_errors: &[E],
-) -> Response {
+    validation_errors: impl Iterator<Item = &'a E>,
+) -> Response
+where
+    E: std::fmt::Display + 'a,
+{
     // TODO: Only color the icon itself?
     // TODO: Show top few errors and ... N others on hover?
     // TODO: Display the validation errors as a separate window on click?

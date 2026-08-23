@@ -1,6 +1,6 @@
 use crate::app::SsbhApp;
 use crate::model_folder::ModelFolderState;
-use egui::{Context, RichText, ScrollArea, Ui};
+use egui::{RichText, ScrollArea, Ui};
 use ssbh_wgpu::ModelFolder;
 use std::path::{Path, PathBuf};
 
@@ -40,7 +40,7 @@ impl Default for AltState {
     }
 }
 
-pub fn alts_list(_ctx: &Context, app: &mut SsbhApp, ui: &mut Ui) {
+pub fn alts_list(app: &mut SsbhApp, ui: &mut Ui) {
     if app.models.is_empty() {
         ui.label("No model folders loaded.");
         return;

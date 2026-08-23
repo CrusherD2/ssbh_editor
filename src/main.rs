@@ -6,21 +6,23 @@
 
 use std::sync::Arc;
 
+use eframe::SurfaceConfig;
 use egui::ViewportBuilder;
 use egui_commonmark::CommonMarkCache;
 use egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use log::error;
 use nutexb_wgpu::TextureRenderer;
 use ssbh_editor::{
-    app::{RenderAction, ScreenshotSettings, SsbhApp, UiState},
+    AnimationState, CameraState, RenderState, SwingState,
+    app::{RenderAction, SsbhApp, UiState},
     checkerboard_texture, default_fonts, default_text_styles,
     material::load_material_presets,
-    path::{presets_file, PROJECT_DIR},
+    path::{PROJECT_DIR, presets_file},
     preferences::{AppPreferences, GraphicsBackend},
     presets::default_presets,
-    thumbnail::{generate_default_thumbnails, Thumbnail},
-    update::{check_for_updates, LatestReleaseInfo},
-    update_color_theme, widgets_dark, AnimationState, CameraState, RenderState, SwingState,
+    thumbnail::{Thumbnail, generate_default_thumbnails},
+    update::{LatestReleaseInfo, check_for_updates},
+    update_color_theme, widgets_dark,
 };
 use ssbh_wgpu::{BoneNameRenderer, SsbhRenderer};
 
@@ -78,16 +80,21 @@ fn main() {
                 wgpu_setup: WgpuSetup::CreateNew(WgpuSetupCreateNew {
                     instance_descriptor: wgpu::InstanceDescriptor {
                         backends: preferred_backends,
-                        ..Default::default()
+                        ..wgpu::InstanceDescriptor::new_without_display_handle()
                     },
                     power_preference: wgpu::PowerPreference::HighPerformance,
                     device_descriptor: Arc::new(|_adapter| wgpu::DeviceDescriptor {
                         required_features: wgpu::Features::default() | ssbh_wgpu::REQUIRED_FEATURES,
+                        required_limits: ssbh_wgpu::REQUIRED_LIMITS,
                         ..Default::default()
                     }),
-                    ..Default::default()
+                    display_handle: None,
+                    native_adapter_selector: None,
                 }),
-                present_mode: wgpu::PresentMode::Fifo,
+                surface: SurfaceConfig {
+                    present_mode: wgpu::PresentMode::Fifo,
+                    desired_maximum_frame_latency: None,
+                },
                 ..Default::default()
             },
             ..Default::default()
@@ -95,7 +102,7 @@ fn main() {
         Box::new(|cc| {
             let ctx = &cc.egui_ctx;
 
-            ctx.set_style(egui::style::Style {
+            ctx.set_global_style(egui::style::Style {
                 text_styles: default_text_styles(),
                 visuals: egui::style::Visuals {
                     widgets: widgets_dark(),
@@ -137,7 +144,7 @@ fn main() {
             );
 
             // TODO: What to use for the initial size?
-            let scale_factor = ctx.native_pixels_per_point().unwrap_or(1.0);
+            let scale_factor = ctx.pixels_per_point();
             let renderer = SsbhRenderer::new(
                 &wgpu_state.device,
                 &wgpu_state.queue,
@@ -230,7 +237,7 @@ fn create_app(
         screenshot_to_render: None,
         animation_gif_to_render: None,
         animation_image_sequence_to_render: None,
-        screenshot_settings: ScreenshotSettings::default(),
+        screenshot_settings: Default::default(),
         markdown_cache: CommonMarkCache::default(),
         previous_viewport_width: 512.0,
         previous_viewport_height: 512.0,

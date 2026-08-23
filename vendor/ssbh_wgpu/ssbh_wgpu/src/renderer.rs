@@ -32,7 +32,6 @@ const BLOOM_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float
 pub const MSAA_SAMPLE_COUNT: u32 = 4;
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-pub const DEPTH_STENCIL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 
 // Modified from Rg16Unorm for better compatibility.
 // TODO: Switch to Rg16Unorm once validation issues are resolved.
@@ -44,52 +43,6 @@ const SHADOW_MAP_HEIGHT: u32 = 1024;
 // Halve the dimensions for additional smoothing.
 const VARIANCE_SHADOW_WIDTH: u32 = 512;
 const VARIANCE_SHADOW_HEIGHT: u32 = 512;
-
-pub const INVERTED_STENCIL_MASK_STATE: wgpu::DepthStencilState = wgpu::DepthStencilState {
-    format: crate::renderer::DEPTH_STENCIL_FORMAT,
-    depth_write_enabled: true,
-    depth_compare: wgpu::CompareFunction::LessEqual,
-    // Assume the stencil mask is cleared to 0xFF.
-    // Write zeros for the object to create an inverted mask.
-    stencil: wgpu::StencilState {
-        front: wgpu::StencilFaceState {
-            compare: wgpu::CompareFunction::Always,
-            fail_op: wgpu::StencilOperation::Zero,
-            depth_fail_op: wgpu::StencilOperation::Keep,
-            pass_op: wgpu::StencilOperation::Zero,
-        },
-        back: wgpu::StencilFaceState {
-            compare: wgpu::CompareFunction::Always,
-            fail_op: wgpu::StencilOperation::Zero,
-            depth_fail_op: wgpu::StencilOperation::Keep,
-            pass_op: wgpu::StencilOperation::Zero,
-        },
-        read_mask: 0xff,
-        write_mask: 0xff,
-    },
-    bias: wgpu::DepthBiasState {
-        constant: 0,
-        slope_scale: 0.0,
-        clamp: 0.0,
-    },
-};
-
-const STENCIL_COMPARE_EQUAL: wgpu::StencilState = wgpu::StencilState {
-    front: wgpu::StencilFaceState {
-        compare: wgpu::CompareFunction::Equal,
-        fail_op: wgpu::StencilOperation::Keep,
-        depth_fail_op: wgpu::StencilOperation::Keep,
-        pass_op: wgpu::StencilOperation::Keep,
-    },
-    back: wgpu::StencilFaceState {
-        compare: wgpu::CompareFunction::Equal,
-        fail_op: wgpu::StencilOperation::Keep,
-        depth_fail_op: wgpu::StencilOperation::Keep,
-        pass_op: wgpu::StencilOperation::Keep,
-    },
-    read_mask: 0xff,
-    write_mask: 0xff,
-};
 
 /// A renderer for drawing a collection of [RenderModel].
 ///
@@ -529,7 +482,7 @@ impl SsbhRenderer {
     // TODO: Simplify parameters?
     /// Renders the `render_models` to `output_view` using the standard rendering passes for Smash Ultimate.
     ///
-    /// The `output_view` should have the format [surface_format].
+    /// The `output_view` should have the format used for [Self::new].
     /// The output is cleared before drawing.
     ///
     /// Returns the final color pass with no depth attachment.
@@ -587,14 +540,7 @@ impl SsbhRenderer {
             self.variance_shadow_pass(encoder);
 
             // Draw the models to the initial color texture.
-            self.model_pass(
-                encoder,
-                render_models,
-                shader_database,
-                options.mask_model_index,
-                &options.mask_material_label,
-                options.draw_floor_grid,
-            );
+            self.model_pass(encoder, render_models, shader_database);
 
             // TODO: Will these be faster as compute passes?
             // Extract the portions of the image that contribute to bloom.
@@ -609,18 +555,21 @@ impl SsbhRenderer {
             // Upscale with bilinear filtering to smooth the result.
             self.bloom_upscale_pass(encoder);
 
-            // TODO: Models with _near should be drawn after bloom but before post processing?
-            // TODO: How does this impact the depth buffer?
+            self.model_near_pass(
+                encoder,
+                render_models,
+                shader_database,
+                options.mask_model_index,
+                &options.mask_material_label,
+                options.draw_floor_grid,
+            );
 
             // Combine the model and bloom contributions and apply color grading.
             self.post_processing_pass(encoder, &self.pass_info.color_final.view);
         }
 
-        // The skeleton pass needs to happen before the silhouettes.
-        // This allows reusing the depth/stencil textures.
-        // TODO: How to also use this for silhouettes?
+        // TODO: Should this also use multisampling?
         // TODO: Disable this pass if not needed.
-        // TODO: The stencil doesn't need to be set in both the skel and skel silhouette passes.
         self.skeleton_pass(
             encoder,
             render_models.iter(),
@@ -637,12 +586,11 @@ impl SsbhRenderer {
             options.draw_bones,
         );
 
-        // Draw selected meshes to silhouette texture and stencil texture.
+        // Draw selected meshes to silhouette textures.
         // TODO: This can be combined with the model and model debug pass.
         rendered_silhouette |= self.model_silhouette_pass(encoder, render_models.iter());
 
-        // Expand silhouettes to create outlines using stencil texture.
-        // Use the inverted stencil mask to just leave the outline.
+        // Expand silhouettes to create outlines.
         // TODO: Will this be faster as a compute shader?
         // TODO: Benchmark this on integrated graphics.
         // TODO: Only run this pass if needed.
@@ -650,7 +598,6 @@ impl SsbhRenderer {
             encoder,
             rendered_silhouette,
             &self.pass_info.silhouette_outlines.view,
-            &self.pass_info.silhouette_stencil.view,
             &self.pass_info.outline_bind_group,
         );
 
@@ -658,7 +605,6 @@ impl SsbhRenderer {
             encoder,
             rendered_silhouette,
             &self.pass_info.skel_outlines.view,
-            &self.pass_info.skel_depth_stencil.view,
             &self.pass_info.skel_outline_bind_group,
         );
     }
@@ -765,10 +711,12 @@ impl SsbhRenderer {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                         store: wgpu::StoreOp::Store,
                     },
+                    depth_slice: None,
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
         }
     }
@@ -783,10 +731,12 @@ impl SsbhRenderer {
                     load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                     store: wgpu::StoreOp::Store,
                 },
+                depth_slice: None,
             })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
         variance_shadow_pass.set_pipeline(&self.variance_shadow_pipeline);
         crate::shader::variance_shadow::set_bind_groups(
@@ -841,9 +791,6 @@ impl SsbhRenderer {
         encoder: &mut wgpu::CommandEncoder,
         render_models: &[RenderModel],
         shader_database: &ShaderDatabase,
-        mask_model_index: usize,
-        mask_material_label: &str,
-        floor_grid: bool,
     ) {
         // TODO: Force having a color attachment for each fragment shader output in wgsl_to_wgpu?
         // TODO: Should this pass draw to a floating point target?
@@ -857,6 +804,7 @@ impl SsbhRenderer {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     store: wgpu::StoreOp::Store,
                 },
+                depth_slice: None,
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.pass_info.depth.view,
@@ -868,12 +816,54 @@ impl SsbhRenderer {
             }),
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         // TODO: Investigate sorting.
         self.draw_render_models(render_models.iter(), &mut pass, shader_database, "opaque");
         self.draw_render_models(render_models.iter(), &mut pass, shader_database, "far");
         self.draw_render_models(render_models.iter(), &mut pass, shader_database, "sort");
+    }
+
+    fn model_near_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        render_models: &[RenderModel],
+        shader_database: &ShaderDatabase,
+        mask_model_index: usize,
+        mask_material_label: &str,
+        floor_grid: bool,
+    ) {
+        // TODO: Force having a color attachment for each fragment shader output in wgsl_to_wgpu?
+        // TODO: Should this pass draw to a floating point target?
+        // The in game format isn't 8-bit yet.
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Model Near Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.pass_info.color_msaa.view,
+                resolve_target: Some(&self.pass_info.color.view),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.pass_info.depth.view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        // Models with _near should be drawn after bloom but before post processing?
+        // TODO: How does this impact the depth buffer?
+        // TODO: Investigate sorting.
         self.draw_render_models(render_models.iter(), &mut pass, shader_database, "near");
 
         self.draw_material_mask(
@@ -922,20 +912,12 @@ impl SsbhRenderer {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     store: wgpu::StoreOp::Store,
                 },
+                depth_slice: None,
             })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.pass_info.silhouette_stencil.view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(0xff),
-                    store: wgpu::StoreOp::Store,
-                }),
-            }),
+            depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         pass.set_pipeline(&self.silhouette_pipeline);
@@ -965,6 +947,7 @@ impl SsbhRenderer {
                     load: wgpu::LoadOp::Clear(self.clear_color()),
                     store: wgpu::StoreOp::Store,
                 },
+                depth_slice: None,
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.pass_info.depth.view,
@@ -976,6 +959,7 @@ impl SsbhRenderer {
             }),
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         pass.set_pipeline(&self.debug_pipeline);
@@ -1032,22 +1016,19 @@ impl SsbhRenderer {
                     load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Store,
                 },
+                depth_slice: None,
             })],
-            // TODO: Make a function or constant for this since it is shared.
-            // TODO: Avoid writing to stencil here?
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.pass_info.skel_depth_stencil.view,
+                view: &self.pass_info.skel_depth.view,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Store,
                 }),
-                stencil_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(0x00),
-                    store: wgpu::StoreOp::Discard,
-                }),
+                stencil_ops: None,
             }),
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         if draw_bones {
@@ -1072,7 +1053,7 @@ impl SsbhRenderer {
     ) -> bool {
         // TODO: Force having a color attachment for each fragment shader output in wgsl_to_wgpu?
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Skeleton Pass"),
+            label: Some("Skeleton Silhouette Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view,
                 resolve_target: None,
@@ -1080,21 +1061,12 @@ impl SsbhRenderer {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     store: wgpu::StoreOp::Store,
                 },
+                depth_slice: None,
             })],
-            // TODO: Make a function or constant for this since it is shared.
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.pass_info.skel_depth_stencil.view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(0xff),
-                    store: wgpu::StoreOp::Store,
-                }),
-            }),
+            depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         if draw_bones {
@@ -1116,7 +1088,6 @@ impl SsbhRenderer {
         encoder: &mut wgpu::CommandEncoder,
         enabled: bool,
         output: &wgpu::TextureView,
-        depth_stencil: &wgpu::TextureView,
         mask_bind_group: &crate::shader::outline::bind_groups::BindGroup0,
     ) {
         // Always clear the outlines even if nothing is selected.
@@ -1129,25 +1100,17 @@ impl SsbhRenderer {
                     load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                     store: wgpu::StoreOp::Store,
                 },
+                depth_slice: None,
             })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth_stencil,
-                depth_ops: None,
-                stencil_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Discard,
-                }),
-            }),
+            depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         if enabled {
             pass.set_pipeline(&self.outline_pipeline);
             crate::shader::outline::set_bind_groups(&mut pass, mask_bind_group);
-            // The stencil is cleared to 0xFF and the object is drawn with 0x00.
-            // Mask out the inner black regions to keep the outline.
-            pass.set_stencil_reference(0xff);
             pass.draw(0..3, 0..1);
         }
     }
@@ -1173,10 +1136,12 @@ impl SsbhRenderer {
                     load: wgpu::LoadOp::Clear(self.clear_color()),
                     store: wgpu::StoreOp::Store,
                 },
+                depth_slice: None,
             })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
         pass.set_pipeline(&self.post_process_pipeline);
         crate::shader::post_process::set_bind_groups(
@@ -1219,6 +1184,7 @@ impl SsbhRenderer {
             }),
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         pass.set_pipeline(&self.shadow_pipeline);
@@ -1282,7 +1248,7 @@ fn create_screen_pipeline(
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
-        multiview: None,
+        multiview_mask: None,
         cache: None,
     })
 }
@@ -1301,10 +1267,12 @@ fn create_color_pass<'a>(
                 load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 store: wgpu::StoreOp::Store,
             },
+            depth_slice: None,
         })],
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
+        multiview_mask: None,
     })
 }
 
@@ -1316,7 +1284,7 @@ struct PassInfo {
     depth: TextureSamplerView,
 
     // TODO: Most of these textures can just be cleared and reused.
-    skel_depth_stencil: TextureSamplerView,
+    skel_depth: TextureSamplerView,
     skel_mask: TextureSamplerView,
     skel_outlines: TextureSamplerView,
     skel_outline_bind_group: crate::shader::outline::bind_groups::BindGroup0,
@@ -1326,7 +1294,6 @@ struct PassInfo {
 
     bloom_threshold: TextureSamplerView,
 
-    silhouette_stencil: TextureSamplerView,
     silhouette_mask: TextureSamplerView,
     silhouette_outlines: TextureSamplerView,
     outline_bind_group: crate::shader::outline::bind_groups::BindGroup0,
@@ -1359,8 +1326,8 @@ impl PassInfo {
     ) -> Self {
         let depth = create_depth(device, width, height, MSAA_SAMPLE_COUNT);
 
-        // TODO: Reuse textures for outlines?
-        let skel_depth_stencil = create_depth_stencil(device, width, height);
+        // TODO: Use msaa for skeleton drawing?
+        let skel_depth = create_depth(device, width, height, 1);
         let skel_mask = create_texture_sampler(device, width, height, RGBA_COLOR_FORMAT, 1);
         let skel_outlines = create_texture_sampler(device, width, height, surface_format, 1);
         let skel_outline_bind_group = create_outline_bind_group(device, &skel_mask);
@@ -1410,7 +1377,6 @@ impl PassInfo {
         let post_process_bind_group =
             create_post_process_bind_group(device, &color, &bloom_upscaled, color_lut);
 
-        let silhouette_stencil = create_depth_stencil(device, width, height);
         let silhouette_mask = create_texture_sampler(device, width, height, surface_format, 1);
         let silhouette_outlines = create_texture_sampler(device, width, height, surface_format, 1);
         let outline_bind_group = create_outline_bind_group(device, &silhouette_mask);
@@ -1425,7 +1391,7 @@ impl PassInfo {
 
         Self {
             depth,
-            skel_depth_stencil,
+            skel_depth,
             skel_mask,
             skel_outlines,
             color,
@@ -1439,7 +1405,6 @@ impl PassInfo {
             bloom_upscaled,
             bloom_upscale_bind_group,
             post_process_bind_group,
-            silhouette_stencil,
             silhouette_mask,
             silhouette_outlines,
             overlay_bind_group,
@@ -1478,39 +1443,7 @@ fn create_depth(
         address_mode_v: wgpu::AddressMode::ClampToEdge,
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::FilterMode::Nearest,
-        compare: None,
-        ..Default::default()
-    });
-
-    TextureSamplerView { view, sampler }
-}
-
-fn create_depth_stencil(device: &wgpu::Device, width: u32, height: u32) -> TextureSamplerView {
-    let size = wgpu::Extent3d {
-        width,
-        height,
-        depth_or_array_layers: 1,
-    };
-    let desc = wgpu::TextureDescriptor {
-        label: Some("Depth Stencil Texture"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: DEPTH_STENCIL_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    };
-    let texture = device.create_texture(&desc);
-
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::FilterMode::Nearest,
+        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
         compare: None,
         ..Default::default()
     });
@@ -1548,7 +1481,7 @@ fn create_texture_sampler(
         address_mode_v: wgpu::AddressMode::ClampToEdge,
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::FilterMode::Nearest,
+        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
         ..Default::default()
     });
 
@@ -1707,29 +1640,18 @@ fn create_outline_pipeline(
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("Outline"),
         layout: Some(&render_pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some("vs_main"),
-            buffers: &[],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_main"),
-            targets: &[Some(surface_format.into())],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        }),
+        vertex: crate::shader::outline::vertex_state(
+            &module,
+            &crate::shader::outline::vs_main_entry(),
+        ),
+        fragment: Some(crate::shader::outline::fragment_state(
+            &module,
+            &crate::shader::outline::fs_main_entry([Some(surface_format.into())]),
+        )),
         primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_STENCIL_FORMAT,
-            depth_write_enabled: false,
-            depth_compare: wgpu::CompareFunction::Always,
-            // Use the mask from earlier only keep the blurred outline.
-            stencil: STENCIL_COMPARE_EQUAL,
-            bias: wgpu::DepthBiasState::default(),
-        }),
+        depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
-        multiview: None,
+        multiview_mask: None,
         cache: None,
     })
 }

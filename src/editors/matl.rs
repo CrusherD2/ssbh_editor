@@ -1,7 +1,9 @@
 use crate::{
+    EditorResponse,
     app::{
-        display_validation_errors, draggable_icon, warning_icon, warning_icon_text,
-        MatlEditorState, PresetMode, UiState,
+        MatlEditorState, PresetMode, ShaderFinderState, UiState, display_validation_errors,
+        icon::{draggable_icon, warning_icon},
+        warning_icon_text,
     },
     horizontal_separator_empty,
     material::*,
@@ -11,23 +13,39 @@ use crate::{
     thumbnail::{TextureDimension, Thumbnail},
     validation::{MatlValidationError, MatlValidationErrorKind},
     widgets::*,
-    EditorResponse,
 };
 use egui::{
-    load::SizedTexture, special_emojis::GITHUB, Area, Button, CentralPanel, CollapsingHeader, ComboBox,
-    Context, DragValue, Grid, Label, Order, Pos2, Rect, RichText, ScrollArea, Sense, SidePanel, TextEdit,
-    TextWrapMode, TopBottomPanel, Ui, Window,
+    Button, CentralPanel, CollapsingHeader, ComboBox, Context, DragValue, Grid, Label, Panel,
+    RichText, ScrollArea, Sense, TextEdit, TextWrapMode, Ui, Window, load::SizedTexture,
+    special_emojis::GITHUB,
 };
 use egui_dnd::dnd;
 use log::error;
 use rfd::FileDialog;
-use ssbh_data::{matl_data::*, modl_data::ModlEntryData, prelude::*, Color4f, Vector4};
-use ssbh_wgpu::{ShaderDatabase, ShaderProgram};
-use std::path::Path;
+use ssbh_data::{Color4f, Vector4, matl_data::*, modl_data::ModlEntryData, prelude::*};
+use ssbh_wgpu::{ShaderDatabase, ShaderProgram, split_param};
+use std::{path::Path, str::FromStr};
 use strum::IntoEnumIterator;
 
 const UNUSED_PARAM: &str =
     "This parameter is not required by the shader and will be ignored in game.";
+
+const ALPHA_TEST_DESCRIPTION: &str = "A transparent cutout effect using an alpha threshold of 0.5.";
+const PREMULTIPLIED_DESCRIPTION: &str =
+    "Multiplies the RGB color by alpha similar to a BlendState0 Source Color of SrcAlpha.";
+const RECEIVES_SHADOW_DESCRIPTION: &str =
+    "Receives directional shadows. Not to be confused with shadow casting.";
+const SH_DESCRIPTION: &str =
+    "Uses spherical harmonic diffuse ambient lighting from shcpanim files.";
+const LIGHTSET_DESCRIPTION: &str = "Uses directional lighting from the lighting nuanmb.";
+const ANISOTROPIC_ROTATION_DESCRIPTION: &str =
+    "Use the PRM alpha to rotate the anisotropic highlight.";
+const NO_USER_PRESETS: &str = "No user material presets detected. \
+Make sure the presets.json file is present and contains valid JSON materials.";
+const SHADER_ATTRIBUTES_DESCRIPTION: &str =
+    "The mesh attributes required by the shader. The XYZW suffixes indicate accessed components.";
+const SHADER_COMPLEXITY_DESCRIPTION: &str = "The estimated complexity of this shader relative to other shaders. \
+Values closer to 1.0 may negatively impact in game performance.";
 
 #[allow(clippy::too_many_arguments)]
 pub fn matl_editor(
@@ -57,7 +75,7 @@ pub fn matl_editor(
         .default_size(egui::Vec2::new(700.0, 900.0))
         .resizable(true)
         .show(ctx, |ui| {
-            TopBottomPanel::top("matl_top_panel").show_inside(ui, |ui| {
+            Panel::top("matl_top_panel").show(ui, |ui| {
                 let (menu_changed, menu_saved) = menu_bar(
                     ui,
                     matl,
@@ -71,9 +89,9 @@ pub fn matl_editor(
                 saved |= menu_saved;
             });
 
-            SidePanel::left("matl_left_panel")
-                .default_width(300.0)
-                .show_inside(ui, |ui| {
+            Panel::left("matl_left_panel")
+                .default_size(300.0)
+                .show(ui, |ui| {
                     ScrollArea::vertical()
                         .auto_shrink([false; 2])
                         .show(ui, |ui| {
@@ -87,7 +105,7 @@ pub fn matl_editor(
                         });
                 });
 
-            CentralPanel::default().show_inside(ui, |ui| {
+            CentralPanel::default().show(ui, |ui| {
                 // TODO: Simplify logic for closing window.
                 let entry = matl.entries.get_mut(state.selected_material_index);
                 let (open, preset_changed) = preset_window(
@@ -102,6 +120,14 @@ pub fn matl_editor(
                     state.matl_preset_window_open = false;
                 }
                 changed |= preset_changed;
+
+                let entry = matl.entries.get_mut(state.selected_material_index);
+                let (open, shader_finder_changed) =
+                    shader_finder_window(state, ctx, entry, shader_database);
+                if !open {
+                    state.shader_finder_window_open = false;
+                }
+                changed |= shader_finder_changed;
 
                 ScrollArea::vertical()
                     .auto_shrink([false; 2])
@@ -176,7 +202,7 @@ fn select_material_dnd(
             }
 
             if !errors.is_empty() {
-                response = response.on_hover_ui(|ui| display_validation_errors(ui, &errors));
+                response = response.on_hover_ui(|ui| display_validation_errors(ui, errors.iter()));
             }
 
             // TODO: This needs to be cleared every frame.
@@ -227,13 +253,13 @@ pub fn preset_editor(
         .open(&mut ui_state.preset_editor_open)
         .default_size(egui::Vec2::new(900.0, 900.0))
         .show(ctx, |ui| {
-            TopBottomPanel::top("matl_presets_top_panel").show_inside(ui, |ui| {
+            Panel::top("matl_presets_top_panel").show(ui, |ui| {
                 presets_menu(ui, user_presets);
             });
 
-            SidePanel::left("matl_presets_left_panel")
-                .default_width(300.0)
-                .show_inside(ui, |ui| {
+            Panel::left("matl_presets_left_panel")
+                .default_size(300.0)
+                .show(ui, |ui| {
                     ScrollArea::vertical()
                         .auto_shrink([false; 2])
                         .show(ui, |ui| {
@@ -247,7 +273,7 @@ pub fn preset_editor(
                         });
                 });
 
-            CentralPanel::default().show_inside(ui, |ui| {
+            CentralPanel::default().show(ui, |ui| {
                 ScrollArea::vertical()
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
@@ -289,25 +315,21 @@ fn presets_menu(ui: &mut Ui, user_presets: &mut Vec<MatlEntryData>) {
             if ui
                 .add(Button::new("JSON Presets (ssbh_data_json)").wrap_mode(TextWrapMode::Extend))
                 .clicked()
-            {
-                if let Some(file) = FileDialog::new()
+                && let Some(file) = FileDialog::new()
                     .add_filter("Matl JSON", &["json"])
                     .pick_file()
-                {
-                    load_presets_from_file(user_presets, file, load_json_presets);
-                }
+            {
+                load_presets_from_file(user_presets, file, load_json_presets);
             }
 
             if ui
                 .add(Button::new("XML Presets (Cross Mod)").wrap_mode(TextWrapMode::Extend))
                 .clicked()
-            {
-                if let Some(file) = FileDialog::new()
+                && let Some(file) = FileDialog::new()
                     .add_filter("Matl XML", &["xml"])
                     .pick_file()
-                {
-                    load_presets_from_file(user_presets, file, load_xml_presets);
-                }
+            {
+                load_presets_from_file(user_presets, file, load_xml_presets);
             }
         });
 
@@ -501,48 +523,68 @@ fn preset_window(
         .open(&mut state.matl_preset_window_open)
         .resizable(true)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(
-                    &mut state.preset_mode,
-                    PresetMode::Default,
-                    RichText::new("Default").heading(),
-                );
-                ui.selectable_value(
-                    &mut state.preset_mode,
-                    PresetMode::User,
-                    RichText::new("User").heading(),
-                );
+            Panel::bottom("preset_bottom").show(ui, |ui| {
+                // TODO: Why does this not center vertically?
+                ui.centered_and_justified(|ui| {
+                    if ui.button("Apply").clicked() {
+                        let presets = match state.preset_mode {
+                            PresetMode::User => material_presets,
+                            PresetMode::Default => default_presets,
+                        };
+
+                        if let Some(preset) = presets.get(state.selected_preset_index)
+                            && let Some(entry) = entry
+                        {
+                            *entry = apply_preset(entry, preset);
+                            changed = true;
+                        }
+                        open = false;
+                    }
+                });
             });
 
-            ui.weak("Hover over a preset to see shader info.");
-            horizontal_separator_empty(ui);
+            CentralPanel::default().show(ui, |ui| {
+                ScrollArea::vertical()
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(
+                                &mut state.preset_mode,
+                                PresetMode::Default,
+                                RichText::new("Default").heading(),
+                            );
+                            ui.selectable_value(
+                                &mut state.preset_mode,
+                                PresetMode::User,
+                                RichText::new("User").heading(),
+                            );
+                        });
 
-            match state.preset_mode {
-                PresetMode::User => {
-                    if material_presets.is_empty() {
-                        ui.label("No user material presets detected. Make sure the presets.json file is present and contains valid JSON materials.");
-                    } else {
-                        list_presets(ui, material_presets, &mut state.selected_preset_index, shader_database);
-                    }
-                }
-                PresetMode::Default => list_presets(ui, default_presets, &mut state.selected_preset_index, shader_database),
-            }
+                        ui.weak("Hover over a preset to see shader info.");
+                        horizontal_separator_empty(ui);
 
-            if ui.button("Apply").clicked() {
-                let presets = match state.preset_mode {
-                    PresetMode::User => material_presets,
-                    PresetMode::Default => default_presets,
-                };
-
-                if let Some(preset) = presets.get(state.selected_preset_index)
-                {
-                    if let Some(entry) = entry {
-                        *entry = apply_preset(entry, preset);
-                        changed = true;
-                    }
-                }
-                open = false;
-            }
+                        match state.preset_mode {
+                            PresetMode::User => {
+                                if material_presets.is_empty() {
+                                    ui.label(NO_USER_PRESETS);
+                                } else {
+                                    list_presets(
+                                        ui,
+                                        material_presets,
+                                        &mut state.selected_preset_index,
+                                        shader_database,
+                                    );
+                                }
+                            }
+                            PresetMode::Default => list_presets(
+                                ui,
+                                default_presets,
+                                &mut state.selected_preset_index,
+                                shader_database,
+                            ),
+                        }
+                    });
+            });
         });
 
     (open, changed)
@@ -586,6 +628,254 @@ fn program_attributes(program: &ShaderProgram) -> String {
         attributes.push("Anisotropic Rotation");
     }
     attributes.join(", ")
+}
+
+fn shader_finder_window(
+    state: &mut MatlEditorState,
+    ctx: &egui::Context,
+    entry: Option<&mut MatlEntryData>,
+    shader_database: &ShaderDatabase,
+) -> (bool, bool) {
+    let mut open = state.shader_finder_window_open;
+    let mut changed = false;
+    Window::new("Shader Finder")
+        .default_size((500.0, 500.0))
+        .open(&mut state.shader_finder_window_open)
+        .resizable(true)
+        .show(ctx, |ui| {
+            Panel::bottom("shader_finder_bottom").show(ui, |ui| {
+                // TODO: Why does this not center vertically?
+                ui.centered_and_justified(|ui| {
+                    let shader = shader_database.get(&state.shader_finder.selected_shader);
+                    if ui
+                        .add_enabled(shader.is_some() && entry.is_some(), Button::new("Apply"))
+                        .clicked()
+                        && let Some(shader) = shader
+                        && let Some(entry) = entry
+                    {
+                        *entry = apply_shader(entry, &state.shader_finder.selected_shader, shader);
+                        changed = true;
+                        open = false;
+                    }
+                });
+            });
+            Panel::left("shader_finder_left")
+                .default_size(250.0)
+                .show(ui, |ui| {
+                    ScrollArea::vertical()
+                        .auto_shrink([false; 2])
+                        .show(ui, |ui| {
+                            CollapsingHeader::new("Custom Booleans").show(ui, |ui| {
+                                shader_finder_booleans(ui, &mut state.shader_finder);
+                            });
+
+                            CollapsingHeader::new("Custom Floats").show(ui, |ui| {
+                                shader_finder_floats(ui, &mut state.shader_finder);
+                            });
+
+                            CollapsingHeader::new("Custom Vectors").show(ui, |ui| {
+                                shader_finder_vectors(ui, &mut state.shader_finder);
+                            });
+
+                            CollapsingHeader::new("Textures")
+                                .default_open(true)
+                                .show(ui, |ui| {
+                                    shader_finder_textures(ui, &mut state.shader_finder);
+                                });
+
+                            // Don't include samplers since textures always have a corresponding sampler.
+                            // Don't include rasterizer or blend states since every shader has them.
+
+                            CollapsingHeader::new("Attributes")
+                                .default_open(true)
+                                .show(ui, |ui| {
+                                    shader_finder_attributes(ui, &mut state.shader_finder);
+                                });
+
+                            CollapsingHeader::new("Shader").show(ui, |ui| {
+                                shader_finder_shader(ui, &mut state.shader_finder);
+                            });
+
+                            horizontal_separator_empty(ui);
+                        });
+                });
+
+            let filtered: Vec<_> = shader_database
+                .0
+                .iter()
+                .filter(|(_, shader)| should_include_shader(&state.shader_finder, shader))
+                .collect();
+
+            // Only show the visible rows to improve FPS.
+            CentralPanel::default().show(ui, |ui| {
+                ScrollArea::vertical().auto_shrink([false; 2]).show_rows(
+                    ui,
+                    16.0,
+                    filtered.len(),
+                    |ui, range| {
+                        // The database uses a sorted map, so we don't need to sort by name.
+                        for index in range {
+                            let (name, shader) = &filtered[index];
+                            ui.horizontal(|ui| {
+                                // TODO: Center these vertically?
+                                shader_complexity_color(ui, shader.complexity).on_hover_text(
+                                    format!("Shader Complexity: {:.3}", shader.complexity),
+                                );
+
+                                ui.selectable_value(
+                                    &mut state.shader_finder.selected_shader,
+                                    name.to_string(),
+                                    *name,
+                                )
+                                .on_hover_ui(|ui| {
+                                    for param in &shader.material_parameters {
+                                        ui.label(param);
+                                    }
+                                });
+                            });
+                        }
+                    },
+                );
+            });
+        });
+
+    (open, changed)
+}
+
+fn shader_complexity_color(ui: &mut Ui, value: f64) -> egui::Response {
+    // Sample the color ramp at the appropriate coordinate.
+    ui.add(
+        egui::Image::new(egui::include_image!("../icons/plasma8.svg"))
+            .uv(egui::Rect {
+                min: egui::pos2(value as f32, 0.0),
+                max: egui::pos2(value as f32, 0.0),
+            })
+            .maintain_aspect_ratio(false)
+            .fit_to_exact_size(egui::vec2(16.0, 16.0)),
+    )
+}
+
+fn shader_finder_shader(ui: &mut Ui, state: &mut ShaderFinderState) {
+    ui.checkbox(&mut state.discard, "Alpha Testing")
+        .on_hover_text(ALPHA_TEST_DESCRIPTION);
+
+    ui.checkbox(&mut state.premultiplied, "Premultiplied Alpha")
+        .on_hover_text(PREMULTIPLIED_DESCRIPTION);
+
+    ui.checkbox(&mut state.receives_shadow, "Receives Shadow")
+        .on_hover_text(RECEIVES_SHADOW_DESCRIPTION);
+
+    ui.checkbox(&mut state.sh, "SH Lighting")
+        .on_hover_text(SH_DESCRIPTION);
+
+    ui.checkbox(&mut state.lighting, "Lightset Lighting")
+        .on_hover_text(LIGHTSET_DESCRIPTION);
+
+    ui.checkbox(&mut state.anisotropic_rotation, "Anisotropic Rotation")
+        .on_hover_text(ANISOTROPIC_ROTATION_DESCRIPTION);
+}
+
+fn shader_finder_attributes(ui: &mut Ui, state: &mut ShaderFinderState) {
+    ui.checkbox(&mut state.color_set1, "colorSet1");
+    ui.checkbox(&mut state.color_set2, "colorSet2");
+    ui.checkbox(&mut state.color_set2_1, "colorSet2_1");
+    ui.checkbox(&mut state.color_set2_2, "colorSet2_2");
+    ui.checkbox(&mut state.color_set2_3, "colorSet2_3");
+    ui.checkbox(&mut state.color_set3, "colorSet3");
+    ui.checkbox(&mut state.color_set4, "colorSet4");
+    ui.checkbox(&mut state.color_set5, "colorSet5");
+    ui.checkbox(&mut state.color_set6, "colorSet6");
+    ui.checkbox(&mut state.color_set7, "colorSet7");
+
+    ui.checkbox(&mut state.map1, "map1");
+    ui.checkbox(&mut state.bake1, "bake1");
+    ui.checkbox(&mut state.uv_set, "uvSet");
+    ui.checkbox(&mut state.uv_set1, "uvSet1");
+    ui.checkbox(&mut state.uv_set2, "uvSet2");
+}
+
+fn shader_finder_floats(ui: &mut Ui, state: &mut ShaderFinderState) {
+    // TODO: Skip parameters not used by any shader?
+    for i in 0..20 {
+        let param = ParamId::from_str(&format!("CustomFloat{i}")).unwrap();
+        ui.checkbox(&mut state.has_float[i], param_label(param));
+    }
+}
+
+fn shader_finder_booleans(ui: &mut Ui, state: &mut ShaderFinderState) {
+    // TODO: Skip parameters not used by any shader?
+    for i in 0..20 {
+        let param = ParamId::from_str(&format!("CustomBoolean{i}")).unwrap();
+        ui.checkbox(&mut state.has_boolean[i], param_label(param));
+    }
+}
+
+fn shader_finder_textures(ui: &mut Ui, state: &mut ShaderFinderState) {
+    // TODO: Skip parameters not used by any shader?
+    for i in 0..20 {
+        let param = ParamId::from_str(&format!("Texture{i}")).unwrap();
+        ui.checkbox(&mut state.has_texture[i], param_label(param));
+    }
+}
+
+fn shader_finder_vectors(ui: &mut Ui, state: &mut ShaderFinderState) {
+    // TODO: Skip parameters not used by any shader?
+    for i in 0..48 {
+        let param = ParamId::from_str(&format!("CustomVector{i}")).unwrap();
+        ui.checkbox(&mut state.has_vector[i], param_label(param));
+    }
+}
+
+fn should_include_shader(state: &ShaderFinderState, shader: &ShaderProgram) -> bool {
+    // TODO: Does this need optimization?
+    // Simplify (a && b) || !a to !a || b
+    has_params(&state.has_texture, shader, "Texture")
+        && has_params(&state.has_boolean, shader, "CustomBoolean")
+        && has_params(&state.has_float, shader, "CustomFloat")
+        && has_params(&state.has_vector, shader, "CustomVector")
+        && (!state.discard || shader.discard)
+        && (!state.premultiplied || shader.premultiplied)
+        && (!state.receives_shadow || shader.receives_shadow)
+        && (!state.sh || shader.sh)
+        && (!state.lighting || shader.lighting)
+        && (!state.anisotropic_rotation || shader.anisotropic_rotation)
+        && (!state.color_set1 || has_attr("colorSet1", shader))
+        && (!state.color_set2 || has_attr("colorSet2", shader))
+        && (!state.color_set2_1 || has_attr("colorSet2_1", shader))
+        && (!state.color_set2_2 || has_attr("colorSet2_2", shader))
+        && (!state.color_set2_3 || has_attr("colorSet2_3", shader))
+        && (!state.color_set3 || has_attr("colorSet3", shader))
+        && (!state.color_set4 || has_attr("colorSet4", shader))
+        && (!state.color_set5 || has_attr("colorSet5", shader))
+        && (!state.color_set6 || has_attr("colorSet6", shader))
+        && (!state.color_set7 || has_attr("colorSet7", shader))
+        && (!state.map1 || has_attr("map1", shader))
+        && (!state.bake1 || has_attr("bake1", shader))
+        && (!state.uv_set || has_attr("uvSet", shader))
+        && (!state.uv_set1 || has_attr("uvSet1", shader))
+        && (!state.uv_set2 || has_attr("uvSet2", shader))
+}
+
+fn has_attr(attribute: &str, shader: &ShaderProgram) -> bool {
+    shader
+        .vertex_attributes
+        .iter()
+        .any(|a| split_param(a).0 == attribute)
+}
+
+fn has_params(has_params: &[bool], shader: &ShaderProgram, prefix: &str) -> bool {
+    has_params.iter().enumerate().all(|(i, b)| {
+        // Filter based on selected parameters.
+        if *b {
+            let param_name = format!("{prefix}{i}");
+            shader
+                .material_parameters
+                .iter()
+                .any(|p| split_param(p).0 == param_name)
+        } else {
+            true
+        }
+    })
 }
 
 fn menu_bar(
@@ -646,7 +936,11 @@ fn menu_bar(
 
             if ui.button("Apply Preset").clicked() {
                 state.matl_preset_window_open = true;
-                changed = true;
+            }
+            ui.separator();
+
+            if ui.button("Find Shader").clicked() {
+                state.shader_finder_window_open = true;
             }
             ui.separator();
 
@@ -658,11 +952,10 @@ fn menu_bar(
             if ui
                 .add_enabled(modl.is_some(), Button::new("Remove Unused Materials"))
                 .clicked()
+                && let Some(modl) = modl
             {
-                if let Some(modl) = modl {
-                    remove_unused_materials(&mut matl.entries, &modl.entries);
-                    changed = true;
-                }
+                remove_unused_materials(&mut matl.entries, &modl.entries);
+                changed = true;
             }
         });
 
@@ -1008,24 +1301,14 @@ fn shader_grid(
     program: Option<&ShaderProgram>,
 ) {
     Grid::new("shader_grid").show(ui, |ui| {
-        // TODO: Should this be part of the basic mode.
         ui.label("Render Pass");
         let shader = entry.shader_label.get(..24).unwrap_or("").to_string();
         ComboBox::from_id_salt("render pass")
             .selected_text(entry.shader_label.get(25..).unwrap_or(""))
             .show_ui(ui, |ui| {
-                for pass in [
-                    "_opaque",
-                    "_far",
-                    "_sort",
-                    "_near",
-                ] {
+                for pass in ["_opaque", "_far", "_sort", "_near"] {
                     *changed |= ui
-                        .selectable_value(
-                            &mut entry.shader_label,
-                            shader.clone() + pass,
-                            pass,
-                        )
+                        .selectable_value(&mut entry.shader_label, shader.clone() + pass, pass)
                         .changed();
                 }
             });
@@ -1033,8 +1316,16 @@ fn shader_grid(
 
         if let Some(program) = program {
             ui.label("Vertex Attributes")
-                .on_hover_text("The mesh attributes required by the shader. The XYZW suffixes indicate accessed components.");
+                .on_hover_text(SHADER_ATTRIBUTES_DESCRIPTION);
             ui.add(Label::new(program.vertex_attributes.join(", ")));
+            ui.end_row();
+
+            ui.label("Shader Complexity")
+                .on_hover_text(SHADER_COMPLEXITY_DESCRIPTION);
+            ui.horizontal(|ui| {
+                shader_complexity_color(ui, program.complexity);
+                ui.label(format!("{:.3}", program.complexity));
+            });
             ui.end_row();
         }
     });
@@ -1050,33 +1341,31 @@ fn shader_info_grid(ui: &mut Ui, program: &ShaderProgram) {
 fn shader_info_header(ui: &mut Ui, program: &ShaderProgram) {
     if program.discard {
         ui.label("Alpha Testing")
-            .on_hover_text("A transparent cutout effect using an alpha threshold of 0.5.");
+            .on_hover_text(ALPHA_TEST_DESCRIPTION);
     }
 
     if program.premultiplied {
-        ui.label("Premultiplied Alpha").on_hover_text(
-            "Multiplies the RGB color by alpha similar to a BlendState0 Source Color of SrcAlpha.",
-        );
+        ui.label("Premultiplied Alpha")
+            .on_hover_text(PREMULTIPLIED_DESCRIPTION);
     }
 
     if program.receives_shadow {
         ui.label("Receives Shadow")
-            .on_hover_text("Receives directional shadows. Not to be confused with shadow casting.");
+            .on_hover_text(RECEIVES_SHADOW_DESCRIPTION);
     }
 
     if program.sh {
-        ui.label("SH Lighting")
-            .on_hover_text("Uses spherical harmonic diffuse ambient lighting from shcpanim files.");
+        ui.label("SH Lighting").on_hover_text(SH_DESCRIPTION);
     }
 
     if program.lighting {
         ui.label("Lightset Lighting")
-            .on_hover_text("Uses directional lighting from the lighting nuanmb.");
+            .on_hover_text(LIGHTSET_DESCRIPTION);
     }
 
     if program.anisotropic_rotation {
         ui.label("Anisotropic Rotation")
-            .on_hover_text("Use the PRM alpha to rotate the anisotropic highlight.");
+            .on_hover_text(ANISOTROPIC_ROTATION_DESCRIPTION);
     }
 }
 
@@ -1117,7 +1406,7 @@ fn edit_blend(ui: &mut Ui, param: &mut BlendStateParam, errors: &[&&MatlValidati
         .header_response;
 
     if !errors.is_empty() {
-        response.on_hover_ui(|ui| display_validation_errors(ui, errors));
+        response.on_hover_ui(|ui| display_validation_errors(ui, errors.iter()));
     }
 
     changed
@@ -1178,7 +1467,7 @@ fn edit_texture(
 
     // Show errors that apply to this param.
     if !errors.is_empty() {
-        response.on_hover_ui(|ui| display_validation_errors(ui, errors));
+        response.on_hover_ui(|ui| display_validation_errors(ui, errors.iter()));
     }
 
     if let Some(thumbnail) = texture_thumbnails
@@ -1205,7 +1494,7 @@ fn edit_texture(
         // Assume missing textures aren't present in the thumbnail cache.
         warning_icon(ui).on_hover_text(format!(
             "Texture {:?} is not a valid nutexb file or default texture name.",
-            &param.data
+            param.data
         ));
     }
 
@@ -1364,7 +1653,7 @@ fn edit_sampler(ui: &mut Ui, param: &mut SamplerParam, errors: &[&&MatlValidatio
 
     if !errors.is_empty() {
         header_response.on_hover_ui(|ui| {
-            display_validation_errors(ui, errors);
+            display_validation_errors(ui, errors.iter());
         });
     }
 
@@ -1461,220 +1750,17 @@ fn edit_color4f_rgba(ui: &mut Ui, data: &mut Color4f) -> bool {
         (255.0 * data.b) as u8,
         (255.0 * data.a) as u8,
     ];
-    
-    let mut changed = false;
-    let popup_id = ui.id().with("color_picker_popup");
-    let popup_rect_id = ui.id().with("popup_rect");
-    let hex_id = ui.id().with("hex_input");
-    let hex_rgba_id = ui.id().with("hex_rgba_input");
-    
-    // Calculate hex values for display
-    let hex = format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]);
-    let hex_with_alpha = format!("#{:02X}{:02X}{:02X}{:02X}", color[0], color[1], color[2], color[3]);
-    
-    // Show color picker button
-    let picker_response = ui.color_edit_button_srgba_unmultiplied(&mut color);
-    if picker_response.changed() {
+    if ui
+        .color_edit_button_srgba_unmultiplied(&mut color)
+        .changed()
+    {
         data.r = (color[0] as f32) / 255.0;
         data.g = (color[1] as f32) / 255.0;
         data.b = (color[2] as f32) / 255.0;
         data.a = (color[3] as f32) / 255.0;
-        changed = true;
-        // Clear the hex input state when color changes from picker
-        ui.memory_mut(|m| {
-            m.data.remove::<String>(hex_id);
-            m.data.remove::<String>(hex_rgba_id);
-        });
-    }
-    
-    // Track when color picker popup should be shown
-    // We'll show hex values whenever the color picker button is clicked
-    let popup_state_id = ui.id().with("color_picker_open_state");
-    let mut color_picker_open = ui.memory(|m| {
-        m.data.get_temp::<bool>(popup_state_id).unwrap_or(false)
-    });
-    
-    // Track when color picker button is clicked to show hex popup
-    if picker_response.clicked() {
-        color_picker_open = !color_picker_open;
-        ui.memory_mut(|m| {
-            m.data.insert_temp(popup_state_id, color_picker_open);
-        });
-    }
-    
-    // Show hex values in a popup that appears when the color picker is open
-    // This will appear integrated with egui's color picker popup
-    if color_picker_open {
-        // Position the popup below the color picker button
-        let popup_pos = Pos2::new(
-            picker_response.rect.left(),
-            picker_response.rect.bottom() + 4.0,
-        );
-        
-        Area::new(popup_id)
-            .order(Order::Foreground)
-            .fixed_pos(popup_pos)
-            .show(ui.ctx(), |ui: &mut Ui| {
-                ui.set_min_width(240.0);
-                
-                // Hex RGB input
-                ui.horizontal(|ui: &mut Ui| {
-                    ui.label("Hex RGB:");
-                    let mut hex_text = ui.memory(|m| {
-                        m.data
-                            .get_temp::<String>(hex_id)
-                            .unwrap_or_else(|| hex.clone())
-                    });
-                    
-                    // Update hex text if color changed externally (not from hex input)
-                    if !ui.memory(|m| m.has_focus(hex_id)) {
-                        hex_text = format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]);
-                    }
-                    
-                    let hex_response = ui.add_sized(
-                        [100.0, 20.0],
-                        TextEdit::singleline(&mut hex_text)
-                            .id(hex_id)
-                            .desired_width(100.0)
-                            .hint_text("#RRGGBB"),
-                    );
-                    
-                    if hex_response.changed() {
-                        ui.memory_mut(|m| m.data.insert_temp::<String>(hex_id, hex_text.clone()));
-                        if let Ok(parsed_color) = parse_hex_color(&hex_text) {
-                            if parsed_color.len() >= 3 {
-                                color[0] = parsed_color[0];
-                                color[1] = parsed_color[1];
-                                color[2] = parsed_color[2];
-                                data.r = (color[0] as f32) / 255.0;
-                                data.g = (color[1] as f32) / 255.0;
-                                data.b = (color[2] as f32) / 255.0;
-                                changed = true;
-                            }
-                        }
-                    }
-                    
-                    // Copy button for RGB hex
-                    if ui.small_button("📋").on_hover_text("Copy RGB hex").clicked() {
-                        ui.ctx().copy_text(format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]));
-                    }
-                });
-                
-                // Hex RGBA input
-                ui.horizontal(|ui: &mut Ui| {
-                    ui.label("Hex RGBA:");
-                    let mut hex_rgba_text = ui.memory(|m| {
-                        m.data
-                            .get_temp::<String>(hex_rgba_id)
-                            .unwrap_or_else(|| hex_with_alpha.clone())
-                    });
-                    
-                    // Update hex text if color changed externally (not from hex input)
-                    if !ui.memory(|m| m.has_focus(hex_rgba_id)) {
-                        hex_rgba_text = format!("#{:02X}{:02X}{:02X}{:02X}", color[0], color[1], color[2], color[3]);
-                    }
-                    
-                    let hex_rgba_response = ui.add_sized(
-                        [120.0, 20.0],
-                        TextEdit::singleline(&mut hex_rgba_text)
-                            .id(hex_rgba_id)
-                            .desired_width(120.0)
-                            .hint_text("#RRGGBBAA"),
-                    );
-                    
-                    if hex_rgba_response.changed() {
-                        ui.memory_mut(|m| m.data.insert_temp::<String>(hex_rgba_id, hex_rgba_text.clone()));
-                        if let Ok(parsed_color) = parse_hex_color(&hex_rgba_text) {
-                            if parsed_color.len() >= 3 {
-                                color[0] = parsed_color[0];
-                                color[1] = parsed_color[1];
-                                color[2] = parsed_color[2];
-                                data.r = (color[0] as f32) / 255.0;
-                                data.g = (color[1] as f32) / 255.0;
-                                data.b = (color[2] as f32) / 255.0;
-                                if parsed_color.len() > 3 {
-                                    color[3] = parsed_color[3];
-                                    data.a = (color[3] as f32) / 255.0;
-                                }
-                                changed = true;
-                            }
-                        }
-                    }
-                    
-                    // Copy button for RGBA hex
-                    if ui.small_button("📋").on_hover_text("Copy RGBA hex").clicked() {
-                        ui.ctx().copy_text(format!("#{:02X}{:02X}{:02X}{:02X}", color[0], color[1], color[2], color[3]));
-                    }
-                });
-                
-                ui.add_space(4.0);
-                
-                // Paste button
-                ui.horizontal(|ui: &mut Ui| {
-                    if ui.button("Paste Hex").clicked() {
-                        // Request focus on hex field to allow pasting
-                        ui.memory_mut(|m| m.request_focus(hex_id));
-                    }
-                });
-                
-                // Store the popup rect for click detection
-                ui.memory_mut(|m| {
-                    m.data.insert_temp(popup_rect_id, ui.min_rect());
-                });
-            });
-    }
-    
-    // Close hex popup if user clicks outside (check after rendering popup)
-    if color_picker_open {
-        let clicked_elsewhere = ui.ctx().input(|i| {
-            if let Some(pos) = i.pointer.interact_pos() {
-                if i.pointer.any_click() {
-                    // Check if click was outside both the picker button and the popup area
-                    let outside_picker = !picker_response.rect.contains(pos);
-                    let inside_popup = ui.ctx().memory(|m| {
-                        m.data.get_temp::<Rect>(popup_rect_id)
-                            .map_or(false, |rect| rect.contains(pos))
-                    });
-                    outside_picker && !inside_popup
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        });
-        
-        if clicked_elsewhere {
-            color_picker_open = false;
-            ui.memory_mut(|m| {
-                m.data.insert_temp(popup_state_id, false);
-            });
-        }
-    }
-    
-    changed
-}
-
-fn parse_hex_color(hex: &str) -> Result<Vec<u8>, ()> {
-    let hex = hex.trim().trim_start_matches('#');
-    
-    if hex.len() == 6 {
-        // RGB format
-        Ok(vec![
-            u8::from_str_radix(&hex[0..2], 16).map_err(|_| ())?,
-            u8::from_str_radix(&hex[2..4], 16).map_err(|_| ())?,
-            u8::from_str_radix(&hex[4..6], 16).map_err(|_| ())?,
-        ])
-    } else if hex.len() == 8 {
-        // RGBA format
-        Ok(vec![
-            u8::from_str_radix(&hex[0..2], 16).map_err(|_| ())?,
-            u8::from_str_radix(&hex[2..4], 16).map_err(|_| ())?,
-            u8::from_str_radix(&hex[4..6], 16).map_err(|_| ())?,
-            u8::from_str_radix(&hex[6..8], 16).map_err(|_| ())?,
-        ])
+        true
     } else {
-        Err(())
+        false
     }
 }
 

@@ -1,29 +1,25 @@
-use pico_args::Arguments;
+use anyhow::Context;
+use clap::Parser;
+use futures::executor::block_on;
 use ssbh_data::prelude::*;
-use ssbh_wgpu::animation::camera::animate_camera;
-use ssbh_wgpu::next_frame;
-use ssbh_wgpu::swing::SwingPrc;
-use ssbh_wgpu::BoneNameRenderer;
-use ssbh_wgpu::CameraTransforms;
-use ssbh_wgpu::DebugMode;
-use ssbh_wgpu::ModelFolder;
-use ssbh_wgpu::ModelRenderOptions;
-use ssbh_wgpu::NutexbFile;
-use ssbh_wgpu::RenderModel;
-use ssbh_wgpu::RenderSettings;
-use ssbh_wgpu::SharedRenderData;
-use ssbh_wgpu::TransitionMaterial;
-use ssbh_wgpu::REQUIRED_FEATURES;
-use ssbh_wgpu::{load_model_folders, load_render_models, SsbhRenderer};
-use std::collections::HashSet;
-use std::path::PathBuf;
-use winit::keyboard::KeyCode;
-use winit::keyboard::NamedKey;
+use ssbh_wgpu::{
+    animation::camera::animate_camera, load_model_folders, load_render_models, next_frame,
+    swing::SwingPrc, BoneNameRenderer, CameraTransforms, DebugMode, ModelFolder,
+    ModelRenderOptions, NutexbFile, RenderModel, RenderSettings, SharedRenderData, SsbhRenderer,
+    TransitionMaterial, REQUIRED_FEATURES, REQUIRED_LIMITS,
+};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use winit::{
+    application::ApplicationHandler,
     dpi::PhysicalPosition,
     event::*,
     event_loop::EventLoop,
-    window::{Window, WindowBuilder},
+    keyboard::{KeyCode, NamedKey},
+    window::Window,
 };
 
 const FOV_Y: f32 = 0.5;
@@ -53,8 +49,9 @@ fn calculate_camera(
     )
 }
 
-struct State<'a> {
-    surface: wgpu::Surface<'a>,
+struct State {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -91,38 +88,41 @@ struct State<'a> {
     is_playing: bool,
 
     render: RenderSettings,
+
+    draw_bones: bool,
+    draw_bone_names: bool,
+    draw_bone_axes: bool,
 }
 
-impl<'a> State<'a> {
+impl State {
     async fn new(
-        window: &'a Window,
-        folder: PathBuf,
-        anim: Option<PathBuf>,
-        prc: Option<PathBuf>,
-        camera_anim: Option<PathBuf>,
-        render_folder: Option<PathBuf>,
-        font_path: Option<PathBuf>,
-    ) -> Self {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        window: Window,
+        cli: &Cli,
+        event_loop: &winit::event_loop::ActiveEventLoop,
+    ) -> anyhow::Result<Self> {
+        let window = Arc::new(window);
+
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(
+                event_loop.owned_display_handle(),
+            ))
         });
-        let surface = instance.create_surface(window).unwrap();
+        let surface = instance.create_surface(window.clone())?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 ..Default::default()
             })
-            .await
-            .unwrap();
+            .await?;
 
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 required_features: REQUIRED_FEATURES,
+                required_limits: REQUIRED_LIMITS,
                 ..Default::default()
             })
-            .await
-            .unwrap();
+            .await?;
 
         let size = window.inner_size();
 
@@ -140,32 +140,39 @@ impl<'a> State<'a> {
         surface.configure(&device, &config);
 
         // TODO: Frame bounding spheres?
-        let animation = anim.map(|anim_path| AnimData::from_file(anim_path).unwrap());
-        let swing_prc = prc.and_then(|prc_path| SwingPrc::from_file(prc_path));
-        let camera_animation =
-            camera_anim.map(|camera_anim_path| AnimData::from_file(camera_anim_path).unwrap());
+        let animation = cli
+            .anim
+            .as_ref()
+            .map(|anim_path| AnimData::from_file(anim_path).unwrap());
+        let swing_prc = cli.swing.as_ref().and_then(SwingPrc::from_file);
+        let camera_animation = cli
+            .camera_anim
+            .as_ref()
+            .map(|camera_anim_path| AnimData::from_file(camera_anim_path).unwrap());
 
         // Try different possible paths.
-        let light_animation = render_folder
+        let light_animation = cli
+            .render_folder
             .as_ref()
-            .and_then(|f| AnimData::from_file(f.join("light").join("light00.nuanmb")).ok())
+            .and_then(|f| {
+                AnimData::from_file(Path::new(f).join("light").join("light00.nuanmb")).ok()
+            })
             .or_else(|| {
-                render_folder
-                    .as_ref()
-                    .and_then(|f| AnimData::from_file(f.join("light").join("light_00.nuanmb")).ok())
+                cli.render_folder.as_ref().and_then(|f| {
+                    AnimData::from_file(Path::new(f).join("light").join("light_00.nuanmb")).ok()
+                })
             });
 
         let mut shared_data = SharedRenderData::new(&device, &queue);
 
         // Update the cube map first since it's used in model loading for texture assignments.
-        if let Some(nutexb) = render_folder
-            .as_ref()
-            .and_then(|f| NutexbFile::read_from_file(f.join("reflection_cubemap.nutexb")).ok())
-        {
+        if let Some(nutexb) = cli.render_folder.as_ref().and_then(|f| {
+            NutexbFile::read_from_file(Path::new(f).join("reflection_cubemap.nutexb")).ok()
+        }) {
             shared_data.update_stage_cube_map(&device, &queue, &nutexb);
         }
 
-        let models = load_model_folders(folder);
+        let models = load_model_folders(&cli.folder);
         let mut render_models =
             load_render_models(&device, &queue, models.iter().map(|(_, m)| m), &shared_data);
 
@@ -186,10 +193,10 @@ impl<'a> State<'a> {
             surface_format,
         );
 
-        if let Some(nutexb) = render_folder.as_ref().and_then(|f| {
+        if let Some(nutexb) = cli.render_folder.as_ref().and_then(|f| {
             NutexbFile::read_from_file(
-                f.parent()
-                    .unwrap()
+                Path::new(f)
+                    .parent()?
                     .join("lut")
                     .join("color_grading_lut.nutexb"),
             )
@@ -198,11 +205,12 @@ impl<'a> State<'a> {
             renderer.update_color_lut(&device, &queue, &nutexb);
         }
 
-        let font_bytes = font_path.map(|font_path| std::fs::read(font_path).unwrap());
+        let font_bytes = cli.font.as_ref().map(std::fs::read).transpose()?;
 
         let name_renderer = BoneNameRenderer::new(&device, &queue, font_bytes, surface_format);
 
-        Self {
+        Ok(Self {
+            window,
             surface,
             device,
             queue,
@@ -225,7 +233,10 @@ impl<'a> State<'a> {
             is_playing: false,
             render: RenderSettings::default(),
             name_renderer,
-        }
+            draw_bones: cli.bones,
+            draw_bone_names: cli.bone_names,
+            draw_bone_axes: cli.bone_axes,
+        })
     }
 
     pub fn resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>, scale_factor: f32) {
@@ -333,10 +344,8 @@ impl<'a> State<'a> {
                     winit::keyboard::Key::Named(named) => match named {
                         NamedKey::ArrowUp => self.translation_xyz.z += 10.0,
                         NamedKey::ArrowDown => self.translation_xyz.z -= 10.0,
-                        NamedKey::Space => {
-                            if event.state == ElementState::Released {
-                                self.is_playing = !self.is_playing;
-                            }
+                        NamedKey::Space if event.state == ElementState::Released => {
+                            self.is_playing = !self.is_playing;
                         }
                         _ => (),
                     },
@@ -416,7 +425,7 @@ impl<'a> State<'a> {
             .update_render_settings(&self.queue, &self.render);
     }
 
-    fn render(&mut self, scale_factor: f64) -> Result<(), wgpu::SurfaceError> {
+    fn render(&mut self, output: wgpu::SurfaceTexture, scale_factor: f32) {
         let current_frame_start = std::time::Instant::now();
         if self.is_playing {
             self.current_frame = next_frame(
@@ -446,7 +455,6 @@ impl<'a> State<'a> {
 
         // Bind groups are preconfigured outside the render loop for performance.
         // This means only the output view needs to be set for each pass.
-        let output = self.surface.get_current_texture()?;
         let output_view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -498,8 +506,8 @@ impl<'a> State<'a> {
             &self.render_models,
             self.shared_data.database(),
             &ModelRenderOptions {
-                draw_bones: false,
-                draw_bone_axes: false,
+                draw_bones: self.draw_bones,
+                draw_bone_axes: self.draw_bone_axes,
                 draw_floor_grid: true,
                 draw_wireframe: true,
                 ..Default::default()
@@ -512,21 +520,23 @@ impl<'a> State<'a> {
                 .render_swing(&mut final_pass, model, &HashSet::new());
         }
 
-        // TODO: make name rendering optional.
-        // TODO: Avoid recalculating this?
-        let (_, _, _, mvp) = calculate_camera(self.size, self.translation_xyz, self.rotation_xyz);
+        if self.draw_bone_names {
+            // TODO: This doesn't work properly with camera animations.
+            // TODO: Avoid recalculating this?
+            let (_, _, _, mvp) =
+                calculate_camera(self.size, self.translation_xyz, self.rotation_xyz);
 
-        // TODO: This doesn't work properly with camera animations.
-        self.name_renderer.render_bone_names(
-            &self.device,
-            &self.queue,
-            &mut final_pass,
-            &self.render_models,
-            self.size.width,
-            self.size.height,
-            mvp,
-            18.0,
-        );
+            self.name_renderer.render_bone_names(
+                &self.device,
+                &self.queue,
+                &mut final_pass,
+                &self.render_models,
+                self.size.width,
+                self.size.height,
+                mvp,
+                18.0,
+            );
+        }
 
         drop(final_pass);
 
@@ -534,12 +544,112 @@ impl<'a> State<'a> {
 
         // Actually draw the frame.
         output.present();
-
-        Ok(())
     }
 }
 
-fn main() {
+struct App {
+    state: Option<State>,
+    cli: Cli,
+}
+
+impl ApplicationHandler<()> for App {
+    fn resumed(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+        if self.state.is_some() {
+            return;
+        }
+
+        let window = event_loop
+            .create_window(Window::default_attributes().with_title("ssbh_wgpu_viewer"))
+            .unwrap();
+
+        self.state = block_on(State::new(window, &self.cli, event_loop)).ok();
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &winit::event_loop::ActiveEventLoop,
+        window_id: winit::window::WindowId,
+        event: WindowEvent,
+    ) {
+        if event == WindowEvent::CloseRequested {
+            event_loop.exit();
+            return;
+        };
+
+        // Window specific event handling.
+        if let Some(state) = self.state.as_mut() {
+            if window_id != state.window.id() {
+                return;
+            }
+
+            let scale_factor = state.window.scale_factor() as f32;
+            match event {
+                WindowEvent::Resized(physical_size) => {
+                    state.resize(physical_size, scale_factor);
+                    state.update_camera(scale_factor);
+                    state.window.request_redraw();
+                }
+                WindowEvent::ScaleFactorChanged { .. } => {}
+                WindowEvent::RedrawRequested => {
+                    match state.surface.get_current_texture() {
+                        wgpu::CurrentSurfaceTexture::Success(output) => {
+                            state.render(output, scale_factor)
+                        }
+                        wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
+                            state.resize(state.size, scale_factor)
+                        }
+                        wgpu::CurrentSurfaceTexture::Timeout => {}
+                        wgpu::CurrentSurfaceTexture::Occluded => {}
+                        wgpu::CurrentSurfaceTexture::Outdated => {
+                            state.resize(state.size, scale_factor)
+                        }
+                        wgpu::CurrentSurfaceTexture::Lost => state.resize(state.size, scale_factor),
+                        wgpu::CurrentSurfaceTexture::Validation => {}
+                    }
+                    state.window.request_redraw();
+                }
+                _ => {
+                    state.handle_input(&event);
+                    state.update_camera(state.window.scale_factor() as f32);
+                    state.update_render_settings();
+                }
+            }
+        }
+    }
+}
+
+#[derive(Parser)]
+#[command(author, version, about)]
+#[command(propagate_version = true)]
+struct Cli {
+    folder: String,
+
+    #[arg(long)]
+    anim: Option<String>,
+
+    #[arg(long)]
+    swing: Option<String>,
+
+    #[arg(long)]
+    camera_anim: Option<String>,
+
+    #[arg(long)]
+    render_folder: Option<String>,
+
+    #[arg(long)]
+    font: Option<String>,
+
+    #[arg(long)]
+    bones: bool,
+
+    #[arg(long)]
+    bone_axes: bool,
+
+    #[arg(long)]
+    bone_names: bool,
+}
+
+fn main() -> anyhow::Result<()> {
     // Ignore most wgpu logs to avoid flooding the console.
     simple_logger::SimpleLogger::new()
         .with_level(log::LevelFilter::Warn)
@@ -547,68 +657,17 @@ fn main() {
         .init()
         .unwrap();
 
-    let mut args = Arguments::from_env();
+    let cli = Cli::parse();
+
     // TODO: Support loading multiple folders.
-    let folder: PathBuf = args.free_from_str().unwrap();
-    let anim_path: Option<PathBuf> = args.opt_value_from_str("--anim").unwrap();
-    let prc_path: Option<PathBuf> = args.opt_value_from_str("--swing").unwrap();
-    let camera_anim_path: Option<PathBuf> = args.opt_value_from_str("--camera-anim").unwrap();
-    let render_folder_path: Option<PathBuf> = args.opt_value_from_str("--render-folder").unwrap();
-    let font_path: Option<PathBuf> = args.opt_value_from_str("--font").unwrap();
 
-    let event_loop = EventLoop::new().unwrap();
-    let window = WindowBuilder::new()
-        .with_title("ssbh_wgpu")
-        .build(&event_loop)
-        .unwrap();
+    // TODO: move model loading here for better error reporting.
 
-    let mut state = futures::executor::block_on(State::new(
-        &window,
-        folder,
-        anim_path,
-        prc_path,
-        camera_anim_path,
-        render_folder_path,
-        font_path,
-    ));
-
-    // Initialize the camera buffer.
-    state.update_camera(window.scale_factor() as f32);
+    let event_loop = EventLoop::new()?;
+    let mut app = App { state: None, cli };
 
     event_loop
-        .run(|event, target| match event {
-            Event::WindowEvent {
-                ref event,
-                window_id,
-            } if window_id == window.id() => match event {
-                WindowEvent::CloseRequested => target.exit(),
-                WindowEvent::Resized(physical_size) => {
-                    state.resize(*physical_size, window.scale_factor() as f32);
-                    window.request_redraw();
-                }
-                WindowEvent::ScaleFactorChanged { .. } => {}
-                WindowEvent::RedrawRequested => {
-                    match state.render(window.scale_factor()) {
-                        Ok(_) => {}
-                        Err(wgpu::SurfaceError::Lost) => {
-                            state.resize(state.size, window.scale_factor() as f32)
-                        }
-                        Err(wgpu::SurfaceError::OutOfMemory) => target.exit(),
-                        Err(e) => eprintln!("{e:?}"),
-                    }
-                    window.request_redraw();
-                }
-                _ => {
-                    if state.handle_input(event) {
-                        // TODO: Avoid overriding the camera values when pausing?
-                        state.update_camera(window.scale_factor() as f32);
-
-                        state.update_render_settings();
-                    }
-                    window.request_redraw();
-                }
-            },
-            _ => (),
-        })
-        .unwrap();
+        .run_app(&mut app)
+        .with_context(|| "failed to complete event loop")?;
+    Ok(())
 }

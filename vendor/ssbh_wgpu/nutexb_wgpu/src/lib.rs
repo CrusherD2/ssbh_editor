@@ -141,13 +141,13 @@ pub fn create_texture(
 
     let format = wgpu_format(nutexb.footer.image_format);
     let (block_width, block_height) = format.block_dimensions();
-    if size.width % block_width != 0 {
+    if !size.width.is_multiple_of(block_width) {
         return Err(CreateTextureError::UnalignedWidth {
             width: size.width,
             block_width,
         });
     }
-    if size.height % block_height != 0 {
+    if !size.height.is_multiple_of(block_height) {
         return Err(CreateTextureError::UnalignedHeight {
             height: size.height,
             block_height,
@@ -174,6 +174,11 @@ pub fn create_texture(
     let data = nutexb
         .deswizzled_data()
         .map_err(|_| CreateTextureError::SwizzleError)?;
+
+    // TODO: Why is this separate size check needed?
+    if data.is_empty() {
+        return Err(CreateTextureError::ZeroSizedDimension);
+    }
 
     let texture = device.create_texture_with_data(
         queue,
@@ -262,7 +267,7 @@ impl TextureRenderer {
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
 
@@ -387,10 +392,12 @@ impl TextureRenderer {
                     load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                     store: wgpu::StoreOp::Store,
                 },
+                depth_slice: None,
             })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         draw_textured_triangle(&mut render_pass, &self.rgba_pipeline, &texture_bind_group);
@@ -461,28 +468,21 @@ fn create_render_pipeline(
     device: &wgpu::Device,
     surface_format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
-    let shader = create_shader_module(device);
+    let module = create_shader_module(device);
     let render_pipeline_layout = create_pipeline_layout(device);
 
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("nutexb_wgpu Render Pipeline"),
         layout: Some(&render_pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: &[],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            targets: &[Some(surface_format.into())],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        }),
+        vertex: shader::vertex_state(&module, &shader::vs_main_entry()),
+        fragment: Some(shader::fragment_state(
+            &module,
+            &shader::fs_main_entry([Some(surface_format.into())]),
+        )),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
-        multiview: None,
+        multiview_mask: None,
         cache: None,
     })
 }

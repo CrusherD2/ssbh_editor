@@ -1,22 +1,22 @@
 use std::path::Path;
 
 use crate::{
+    EditorResponse,
     app::{HlpbEditorState, HlpbEditorTab},
     horizontal_separator_empty,
     path::folder_editor_title,
     save_file, save_file_as,
-    widgets::{bone_combo_box, DragSlider},
-    EditorResponse,
+    widgets::{DragSlider, bone_combo_box},
 };
 use egui::{
-    special_emojis::GITHUB, CentralPanel, DragValue, Grid, RichText, ScrollArea, SidePanel,
-    TextEdit, Ui,
+    CentralPanel, DragValue, Grid, Panel, RichText, ScrollArea, TextEdit, Ui,
+    special_emojis::GITHUB,
 };
 
 use ssbh_data::{
+    Vector3, Vector4,
     hlpb_data::{AimConstraintData, OrientConstraintData},
     prelude::*,
-    Vector3, Vector4,
 };
 
 pub fn hlpb_editor(
@@ -56,9 +56,9 @@ pub fn hlpb_editor(
             });
             horizontal_separator_empty(ui);
 
-            SidePanel::left("hlpb_left_panel")
-                .default_width(450.0)
-                .show_inside(ui, |ui| {
+            Panel::left("hlpb_left_panel")
+                .default_size(450.0)
+                .show(ui, |ui| {
                     ScrollArea::vertical()
                         .auto_shrink([false; 2])
                         .show(ui, |ui| {
@@ -66,7 +66,7 @@ pub fn hlpb_editor(
                         });
                 });
 
-            CentralPanel::default().show_inside(ui, |ui| {
+            CentralPanel::default().show(ui, |ui| {
                 ScrollArea::vertical()
                     .auto_shrink([false; 2])
                     .show(ui, |ui| match state.editor_tab {

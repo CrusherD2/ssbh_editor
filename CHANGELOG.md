@@ -3,6 +3,40 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## unreleased
+### Changed
+* Improved performance when the Shader Finder window is open.
+
+## 0.11.1 - 2026-06-30
+### Added
+* Added a Shader Finder window for searching for shaders based on properties and other attributes under Material > Find Shader in the Matl Editor. The selected shader can be applied to the current material similar to a material preset.
+* Added shader complexity information to the Matl Editor to help identity materials causing in game performance issues.
+* Added validation for numatb files other than model.numatb.
+
+### Changed
+* Adjusted the UI layout for applying material presets to support scrolling and make the apply button easier to click.
+
+### Fixed
+* Fixed an issue where creating an adjb file would not add the required entries for meshes with RENORMAL materials.
+* Fixed an issue where interacting with the UI would rotate or pan the viewport in some cases.
+* Fixed an issue where bones would flip during animation playback in some cases for bones with helper bone constraints.
+
+## 0.11.0 - 2025-11-19
+### Fixed
+* Fixed an issue where the application would not correctly detect a new release version in some cases. The major version has been increased from 10 to 11 to ensure that 0.10.x users see the new update notification.
+* Fixed an issue where the the viewport material highlight color would incorrectly have bloom applied.
+* Fixed an issue where meshes with the "_near" render pass would incorrectly have bloom applied.
+* Fixed an issue where the viewport resolution would change when adjusting the UI scale.
+
+## 0.10.10 - 2025-10-13
+### Changed
+* Improved the accuracy of automatic expression hiding for some fighter models.
+
+### Fixed
+* Fixed a crash when opening the Modl Editor for folders with more than one numdlb file.
+* Fixed an issue where highlighting meshes in the Mesh Editor would only work for the first open model folder.
+* Fixed an issue where the application would produce rendering errors on startup on Windows.
+
 ## 0.10.9 - 2025-07-23
 ### Fixed
 * Fixed an issue where the drop down for selecting textures in the Matl Editor did not open properly.
