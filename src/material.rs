@@ -55,6 +55,16 @@ pub fn apply_preset(entry: &MatlEntryData, preset: &MatlEntryData) -> MatlEntryD
     }
 }
 
+// In game materials use linear filtering under their samplers.
+// ssbh_data's `SamplerData::default()` uses `Nearest`, which causes blocky textures.
+pub fn default_sampler() -> SamplerData {
+    SamplerData {
+        min_filter: MinFilter::LinearMipmapLinear,
+        mag_filter: MagFilter::Linear,
+        ..Default::default()
+    }
+}
+
 pub fn default_material() -> MatlEntryData {
     // TODO: Make sure the name is unique?
     // TODO: Add defaults for other parameters?
@@ -109,19 +119,19 @@ pub fn default_material() -> MatlEntryData {
         samplers: vec![
             SamplerParam {
                 param_id: ParamId::Sampler0,
-                data: Default::default(),
+                data: default_sampler(),
             },
             SamplerParam {
                 param_id: ParamId::Sampler4,
-                data: Default::default(),
+                data: default_sampler(),
             },
             SamplerParam {
                 param_id: ParamId::Sampler6,
-                data: Default::default(),
+                data: default_sampler(),
             },
             SamplerParam {
                 param_id: ParamId::Sampler7,
-                data: Default::default(),
+                data: default_sampler(),
             },
         ],
         textures: vec![
@@ -218,7 +228,7 @@ pub fn add_parameters(entry: &mut MatlEntryData, parameters: &[ParamId]) {
         } else if is_sampler(param_id) {
             entry.samplers.push(SamplerParam {
                 param_id,
-                data: SamplerData::default(),
+                data: default_sampler(),
             });
         } else if is_texture(param_id) {
             entry.textures.push(TextureParam {

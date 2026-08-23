@@ -128,6 +128,19 @@ pub fn menu_bar(app: &mut SsbhApp, ui: &mut Ui) {
             }
             ui.separator();
 
+            if ui
+                .button("Move Models...")
+                .on_hover_text("Offset models in the viewport for side-by-side comparisons.")
+                .clicked()
+            {
+                app.ui_state.move_tool_open = true;
+            }
+            ui.separator();
+
+            if ui.button("Screenshot Settings").clicked() {
+                app.ui_state.screenshot_settings_open = true;
+            }
+
             if ui.button("Save Screenshot...").clicked() {
                 if let Some(file) = FileDialog::new()
                     .add_filter("Image", &["png", "jpg", "tif", "bmp"])

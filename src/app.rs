@@ -34,7 +34,6 @@ use egui::{
 };
 use egui_commonmark::CommonMarkCache;
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
-use log::error;
 use once_cell::sync::Lazy;
 use rfd::FileDialog;
 use ssbh_data::matl_data::MatlEntryData;
@@ -46,6 +45,7 @@ use std::{
     sync::Mutex,
 };
 
+mod alts_list;
 mod anim_list;
 mod animation_bar;
 mod file_list;
@@ -339,6 +339,23 @@ pub enum RenderModelAction {
     },
 }
 
+#[derive(Debug, Clone)]
+pub struct ScreenshotSettings {
+    pub use_custom_resolution: bool,
+    pub custom_width: u32,
+    pub custom_height: u32,
+}
+
+impl Default for ScreenshotSettings {
+    fn default() -> Self {
+        Self {
+            use_custom_resolution: false,
+            custom_width: 1920,
+            custom_height: 1080,
+        }
+    }
+}
+
 pub struct SsbhApp {
     pub render_actions: VecDeque<RenderAction>,
 
@@ -350,6 +367,7 @@ pub struct SsbhApp {
     pub screenshot_to_render: Option<PathBuf>,
     pub animation_gif_to_render: Option<PathBuf>,
     pub animation_image_sequence_to_render: Option<PathBuf>,
+    pub screenshot_settings: ScreenshotSettings,
 
     pub material_presets: Vec<MatlEntryData>,
     pub default_presets: Vec<MatlEntryData>,
@@ -447,10 +465,12 @@ pub struct UiState {
     pub camera_settings_open: bool,
     pub stage_lighting_open: bool,
     pub preset_editor_open: bool,
+    pub screenshot_settings_open: bool,
     pub right_panel_tab: PanelTab,
     pub log_window_open: bool,
     pub preferences_window_open: bool,
     pub device_info_window_open: bool,
+    pub move_tool_open: bool,
 
     // TODO: Is there a better way to track this?
     // Clicking an item in the file list sets the selected index.
@@ -473,8 +493,23 @@ pub struct UiState {
     pub modl_editor: ModlEditorState,
     pub stage_lighting: StageLightingState,
     pub nutexb: NutexbViewerState,
+    pub nutexb_editor: NutexbEditorState,
     pub hlpb_editor: HlpbEditorState,
     pub mesh_editor: MeshEditorState,
+    pub alt_state: alts_list::AltState,
+    pub shared_state: SharedState,
+    pub move_tool: MoveToolState,
+}
+
+pub struct MoveToolState {
+    /// Spacing along the X axis used by the "Arrange Side by Side" button.
+    pub spacing: f32,
+}
+
+impl Default for MoveToolState {
+    fn default() -> Self {
+        Self { spacing: 25.0 }
+    }
 }
 
 pub struct NutexbViewerState {
@@ -490,6 +525,16 @@ impl Default for NutexbViewerState {
             },
         }
     }
+}
+
+#[derive(Default)]
+pub struct NutexbEditorState {
+    /// The `(folder_index, file_index)` of the nutexb currently being renamed.
+    pub renaming: Option<(usize, usize)>,
+    /// The new name (without extension) being typed for the renamed nutexb.
+    pub rename_text: String,
+    /// Set to `true` when the user confirms the rename, processed in `files_list`.
+    pub commit_rename: bool,
 }
 
 #[derive(Default)]
@@ -602,6 +647,21 @@ pub struct AnimEditorState {
     pub selected_track_index: Option<usize>,
 }
 
+#[derive(Default)]
+pub struct SharedState {
+    pub found_shared_files: Vec<SharedFileInfo>,
+    pub base_alt_name: Option<String>,
+    pub mod_root_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SharedFileInfo {
+    pub source_path: String,
+    pub target_path: String,
+    pub source_alt: String,
+    pub file_name: String,
+}
+
 const ICON_SIZE: f32 = 18.0;
 const ICON_TEXT_SIZE: f32 = 14.0;
 pub const ERROR_COLOR: egui::Color32 = egui::Color32::from_rgb(240, 80, 80);
@@ -613,6 +673,8 @@ pub enum PanelTab {
     Mesh,
     Anim,
     Swing,
+    Alts,
+    Shared,
 }
 
 impl Default for PanelTab {
@@ -709,11 +771,49 @@ impl SsbhApp {
     }
 
     pub fn reload_workspace(&mut self) {
+        // Store the current recolor selection before reloading
+        let selected_alt = self.ui_state.alt_state.selected_alt.clone();
+        let base_alt_name = self.ui_state.alt_state.base_alt_name.clone();
+
         // This also reloads animations since animations are stored as indices.
         for model in &mut self.models {
             model.reload();
         }
         self.sort_files();
+
+        // Reapply the selected recolor if one was selected
+        if let (Some(selected_alt_name), Some(base_name)) = (&selected_alt, &base_alt_name) {
+            // Find the model folder that matches the base alt
+            for (folder_index, model) in self.models.iter_mut().enumerate() {
+                if model.is_model_folder() {
+                    let model_alt_name =
+                        crate::app::alts_list::extract_alt_name(&model.folder_path);
+                    if model_alt_name.as_ref() == Some(base_name) {
+                        // Find the selected alt in the found alts
+                        if let Some(alt_info) = self
+                            .ui_state
+                            .alt_state
+                            .found_alts
+                            .iter()
+                            .find(|alt| alt.name == *selected_alt_name)
+                        {
+                            // Reapply the alt files
+                            crate::app::alts_list::apply_alt_files(
+                                model,
+                                alt_info,
+                                &mut self.animation_state,
+                                &mut self.should_update_thumbnails,
+                            );
+                            // Trigger a render update for this model
+                            self.render_actions.push_back(RenderAction::Model(
+                                RenderModelAction::Update(folder_index),
+                            ));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
 
         self.render_actions
             .push_back(RenderAction::Model(RenderModelAction::Refresh));
@@ -886,16 +986,67 @@ impl SsbhApp {
         }
 
         if let Some(file) = &self.screenshot_to_render {
+            let (screenshot_width, screenshot_height) =
+                if self.screenshot_settings.use_custom_resolution {
+                    (
+                        self.screenshot_settings.custom_width,
+                        self.screenshot_settings.custom_height,
+                    )
+                } else {
+                    (width as u32, height as u32)
+                };
+
+            // If using custom resolution, temporarily update the camera with the custom dimensions
+            let original_camera_state = if self.screenshot_settings.use_custom_resolution {
+                let original_mvp = self.camera_state.mvp_matrix;
+                // Update camera with custom dimensions
+                let (_, _, _, mvp_matrix) = crate::app::rendering::calculate_mvp(
+                    screenshot_width as f32,
+                    screenshot_height as f32,
+                    &self.camera_state.values,
+                );
+                self.camera_state.mvp_matrix = mvp_matrix;
+
+                // Update the renderer's camera with custom dimensions
+                crate::app::rendering::update_camera(
+                    queue,
+                    &mut render_state.renderer,
+                    &mut self.camera_state,
+                    screenshot_width as f32,
+                    screenshot_height as f32,
+                    1.0,
+                );
+
+                Some(original_mvp)
+            } else {
+                None
+            };
+
             let image = render_screenshot(
                 device,
                 queue,
                 render_state,
-                width as u32,
-                height as u32,
+                screenshot_width,
+                screenshot_height,
                 wgpu_state.target_format,
             );
+
+            // Restore original camera state if we modified it
+            if let Some(original_mvp) = original_camera_state {
+                self.camera_state.mvp_matrix = original_mvp;
+                // Restore the renderer's camera with original dimensions
+                crate::app::rendering::update_camera(
+                    queue,
+                    &mut render_state.renderer,
+                    &mut self.camera_state,
+                    width,
+                    height,
+                    1.0,
+                );
+            }
+
             if let Err(e) = image.save(file) {
-                error!("Error saving screenshot to {file:?}: {e}");
+                ::log::error!("Error saving screenshot to {file:?}: {e}");
             }
             self.screenshot_to_render = None;
             render_state.update_clear_color(self.preferences.viewport_color);
@@ -926,10 +1077,23 @@ impl SsbhApp {
             self.render_actions.push_back(RenderAction::UpdateCamera);
         }
 
+        screenshot_settings_window(
+            ctx,
+            &mut self.ui_state.screenshot_settings_open,
+            &mut self.screenshot_settings,
+        );
+
         device_info_window(
             ctx,
             &mut self.ui_state.device_info_window_open,
             &render_state.adapter_info,
+        );
+
+        move_tool_window(
+            ctx,
+            &mut self.ui_state.move_tool_open,
+            &mut self.ui_state.move_tool.spacing,
+            &mut self.models,
         );
 
         if stage_lighting_window(
@@ -1107,7 +1271,7 @@ impl eframe::App for SsbhApp {
     fn on_exit(&mut self) {
         let path = last_update_check_file();
         if let Err(e) = std::fs::write(&path, self.release_info.update_check_time.to_string()) {
-            error!("Failed to write update check time to {path:?}: {e}");
+            ::log::error!("Failed to write update check time to {path:?}: {e}");
         }
 
         self.preferences.write_to_file();
@@ -1517,6 +1681,117 @@ impl SsbhApp {
                         )));
                 }
             });
+
+        // Apply a pending nutexb rename outside of the model borrow above.
+        if self.ui_state.nutexb_editor.commit_rename {
+            self.ui_state.nutexb_editor.commit_rename = false;
+            if let Some((folder_index, file_index)) = self.ui_state.nutexb_editor.renaming.take() {
+                let new_name = self.ui_state.nutexb_editor.rename_text.trim().to_owned();
+                self.ui_state.nutexb_editor.rename_text.clear();
+                self.rename_nutexb(folder_index, file_index, new_name);
+            }
+        }
+    }
+
+    fn rename_nutexb(&mut self, folder_index: usize, file_index: usize, new_name: String) {
+        let model = match self.models.get_mut(folder_index) {
+            Some(model) => model,
+            None => return,
+        };
+
+        // Keep the extension consistent regardless of user input.
+        let new_stem = new_name
+            .strip_suffix(".nutexb")
+            .unwrap_or(&new_name)
+            .to_owned();
+        let new_file_name = format!("{new_stem}.nutexb");
+
+        let old_file_name = match model.model.nutexbs.get(file_index) {
+            Some((name, _)) => name.clone(),
+            None => return,
+        };
+
+        if new_file_name == old_file_name {
+            return;
+        }
+
+        // Avoid overwriting an existing texture.
+        if model
+            .model
+            .nutexbs
+            .iter()
+            .any(|(name, _)| name == &new_file_name)
+        {
+            ::log::error!("A nutexb named {new_file_name:?} already exists in this folder.");
+            return;
+        }
+
+        let old_path = model.folder_path.join(&old_file_name);
+        let new_path = model.folder_path.join(&new_file_name);
+
+        // Update the internal nutexb name so it matches the new file name.
+        if let Some((_, Some(nutexb))) = model.model.nutexbs.get_mut(file_index) {
+            nutexb.footer.string = new_stem.as_str().into();
+        }
+
+        // Persist the change to disk by renaming the file.
+        // Newly added files may not exist on disk yet, so write the data instead.
+        let disk_result = if old_path.exists() {
+            std::fs::rename(&old_path, &new_path).map_err(|e| e.to_string())
+        } else if let Some((_, Some(nutexb))) = model.model.nutexbs.get(file_index) {
+            nutexb.write_to_file(&new_path).map_err(|e| e.to_string())
+        } else {
+            Ok(())
+        };
+
+        if let Err(e) = disk_result {
+            ::log::error!("Failed to rename {old_file_name:?} to {new_file_name:?}: {e}");
+            return;
+        }
+
+        // Update the in memory file name and thumbnail label.
+        if let Some((name, _)) = model.model.nutexbs.get_mut(file_index) {
+            *name = new_file_name.clone();
+        }
+        if let Some(thumbnail) = model
+            .thumbnails
+            .iter_mut()
+            .find(|(name, _, _)| *name == old_file_name)
+        {
+            thumbnail.0 = new_file_name.clone();
+        }
+
+        // Update materials that reference the texture so they keep working.
+        // Texture parameters store names without the ".nutexb" extension.
+        let old_stem = old_file_name
+            .strip_suffix(".nutexb")
+            .unwrap_or(&old_file_name)
+            .to_owned();
+        for matl_index in 0..model.model.matls.len() {
+            let mut matl_changed = false;
+            if let Some((_, Some(matl))) = model.model.matls.get_mut(matl_index) {
+                for entry in &mut matl.entries {
+                    for texture in &mut entry.textures {
+                        if texture.data == old_stem {
+                            texture.data = new_stem.clone();
+                            matl_changed = true;
+                        }
+                    }
+                }
+            }
+            if matl_changed {
+                if let Some(changed) = model.changed.matls.get_mut(matl_index) {
+                    *changed = true;
+                }
+            }
+        }
+
+        ::log::info!("Renamed {old_file_name:?} to {new_file_name:?}");
+
+        // Rebuild the render model so textures and materials use the new name.
+        self.render_actions
+            .push_back(RenderAction::Model(RenderModelAction::Update(folder_index)));
+        self.should_validate_models = true;
     }
 
     fn bottom_panel(&mut self, ui: &mut Ui, render_state: &mut RenderState) {
@@ -1568,6 +1843,16 @@ impl SsbhApp {
                 PanelTab::Swing,
                 RichText::new("Swing").heading(),
             );
+            ui.selectable_value(
+                &mut self.ui_state.right_panel_tab,
+                PanelTab::Alts,
+                RichText::new("Recolors").heading(),
+            );
+            ui.selectable_value(
+                &mut self.ui_state.right_panel_tab,
+                PanelTab::Shared,
+                RichText::new("Shared").heading(),
+            );
         });
 
         ScrollArea::vertical()
@@ -1576,6 +1861,8 @@ impl SsbhApp {
                 PanelTab::Mesh => mesh_list(ctx, self, ui, render_state),
                 PanelTab::Anim => anim_list(ctx, self, ui),
                 PanelTab::Swing => swing_list(ctx, self, ui),
+                PanelTab::Alts => crate::app::alts_list::alts_list(ctx, self, ui),
+                PanelTab::Shared => self.shared_panel(ctx, ui),
             });
     }
 
@@ -1610,6 +1897,484 @@ impl SsbhApp {
             )
         })
     }
+
+    fn shared_panel(&mut self, _ctx: &Context, ui: &mut Ui) {
+        ui.heading("Shared Files");
+
+        // Get the current selected folder to determine the base alt.
+        // Fall back to the first loaded model folder if none is explicitly selected.
+        // Also consider alt folders that contain textures (like c122) as valid for shared files.
+        let auto_folder_index = self.ui_state.selected_folder_index.or_else(|| {
+            self.models.iter().position(|m| {
+                m.is_model_folder()
+                    || (crate::app::alts_list::extract_alt_name(&m.folder_path).is_some()
+                        && !m.model.nutexbs.is_empty())
+            })
+        });
+
+        if let Some(folder_index) = auto_folder_index {
+            if let Some(model) = self.models.get(folder_index) {
+                // Check if this is either a full model folder or an alt folder with textures
+                if model.is_model_folder()
+                    || (crate::app::alts_list::extract_alt_name(&model.folder_path).is_some()
+                        && !model.model.nutexbs.is_empty())
+                {
+                    let model_alt_name =
+                        crate::app::alts_list::extract_alt_name(&model.folder_path);
+
+                    // Extract the mod root path (go up to the mod directory)
+                    if let Some(mod_root) = extract_mod_root_path(&model.folder_path) {
+                        self.ui_state.shared_state.mod_root_path = Some(mod_root.clone());
+
+                        // Extract alt name from path (e.g., c115 from the path)
+                        if let Some(alt_name) = model_alt_name {
+                            self.ui_state.shared_state.base_alt_name = Some(alt_name.clone());
+
+                            ui.label(format!("Shared files for: {}", alt_name));
+                            ui.label(format!("Mod root: {}", mod_root.display()));
+
+                            if ui.button("🔍 Scan & Load All Shared Files").clicked() {
+                                self.scan_and_load_shared_files_efficiently(
+                                    &mod_root,
+                                    &alt_name,
+                                    folder_index,
+                                );
+                            }
+
+                            if !self.ui_state.shared_state.found_shared_files.is_empty() {
+                                ui.separator();
+                                ui.label(format!(
+                                    "Loaded {} shared files:",
+                                    self.ui_state.shared_state.found_shared_files.len()
+                                ));
+
+                                // Show loaded files
+                                for shared_file in &self.ui_state.shared_state.found_shared_files {
+                                    ui.horizontal(|ui| {
+                                        ui.label(format!("📁 {}", shared_file.source_alt));
+                                        ui.label(format!("📄 {}", shared_file.file_name));
+                                        ui.label("✅ Loaded");
+                                    });
+                                }
+                            } else {
+                                ui.label("No shared files found. Click 'Scan & Load All Shared Files' to search and load.");
+                            }
+                        } else {
+                            ui.label("Could not determine alt name from path");
+                        }
+                    } else {
+                        ui.label("Could not find mod root directory");
+                    }
+                } else {
+                    ui.label("Please select a model folder to use shared files");
+                }
+            }
+        } else {
+            ui.label("No folder selected");
+        }
+    }
+
+    fn scan_and_load_shared_files_efficiently(
+        &mut self,
+        mod_root: &Path,
+        target_alt: &str,
+        folder_index: usize,
+    ) {
+        self.ui_state.shared_state.found_shared_files.clear();
+
+        let config_path = mod_root.join("config.json");
+        if !config_path.exists() {
+            return;
+        }
+
+        // Read and parse the config.json file
+        if let Ok(config_content) = std::fs::read_to_string(&config_path) {
+            if let Ok(config) = serde_json::from_str::<serde_json::Value>(&config_content) {
+                if let Some(share_to_added) =
+                    config.get("share-to-added").and_then(|v| v.as_object())
+                {
+                    if let Some(model) = self.models.get_mut(folder_index) {
+                        let mut files_loaded = 0;
+
+                        for (source_path, targets) in share_to_added {
+                            if let Some(targets_array) = targets.as_array() {
+                                // Check if our target alt is in the targets
+                                let is_target = targets_array.iter().any(|target| {
+                                    if let Some(target_str) = target.as_str() {
+                                        let path_components: Vec<&str> =
+                                            target_str.split('/').collect();
+                                        if path_components.len() >= 2 {
+                                            let extracted_alt =
+                                                path_components[path_components.len() - 2];
+                                            extracted_alt == target_alt
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                });
+
+                                if is_target {
+                                    if let Some(source_alt) = extract_alt_from_path(source_path) {
+                                        if is_model_file(source_path) {
+                                            let file_name = source_path
+                                                .split('/')
+                                                .last()
+                                                .unwrap_or("")
+                                                .to_string();
+                                            let source_full_path =
+                                                mod_root.join(source_path.replace("/", "\\"));
+
+                                            // Only load if file exists and doesn't already exist in model
+                                            if source_full_path.exists() {
+                                                let file_extension =
+                                                    file_name.split('.').last().unwrap_or("");
+                                                let should_load = match file_extension {
+                                                    "nutexb" => !model
+                                                        .model
+                                                        .nutexbs
+                                                        .iter()
+                                                        .any(|(name, _)| name == &file_name),
+                                                    "numatb" => !model
+                                                        .model
+                                                        .matls
+                                                        .iter()
+                                                        .any(|(name, _)| name == &file_name),
+                                                    "numshb" => !model
+                                                        .model
+                                                        .meshes
+                                                        .iter()
+                                                        .any(|(name, _)| name == &file_name),
+                                                    "numdlb" => !model
+                                                        .model
+                                                        .modls
+                                                        .iter()
+                                                        .any(|(name, _)| name == &file_name),
+                                                    "nusktb" => !model
+                                                        .model
+                                                        .skels
+                                                        .iter()
+                                                        .any(|(name, _)| name == &file_name),
+                                                    _ => false,
+                                                };
+
+                                                if should_load {
+                                                    // Parse and load file efficiently
+                                                    let load_success = match file_extension {
+                                                        "nutexb" => {
+                                                            if let Ok(nutexb_file) =
+                                                                nutexb::NutexbFile::read_from_file(
+                                                                    &source_full_path,
+                                                                )
+                                                            {
+                                                                model.model.nutexbs.push((
+                                                                    file_name.clone(),
+                                                                    Some(nutexb_file),
+                                                                ));
+                                                                model.changed.nutexbs.push(true);
+                                                                true
+                                                            } else {
+                                                                false
+                                                            }
+                                                        }
+                                                        "numatb" => {
+                                                            if let Ok(matl_data) =
+                                                                MatlData::from_file(
+                                                                    &source_full_path,
+                                                                )
+                                                            {
+                                                                model.model.matls.push((
+                                                                    file_name.clone(),
+                                                                    Some(matl_data),
+                                                                ));
+                                                                model.changed.matls.push(true);
+                                                                true
+                                                            } else {
+                                                                false
+                                                            }
+                                                        }
+                                                        "numshb" => {
+                                                            if let Ok(mesh_data) =
+                                                                MeshData::from_file(
+                                                                    &source_full_path,
+                                                                )
+                                                            {
+                                                                model.model.meshes.push((
+                                                                    file_name.clone(),
+                                                                    Some(mesh_data),
+                                                                ));
+                                                                model.changed.meshes.push(true);
+                                                                true
+                                                            } else {
+                                                                false
+                                                            }
+                                                        }
+                                                        "numdlb" => {
+                                                            if let Ok(modl_data) =
+                                                                ModlData::from_file(
+                                                                    &source_full_path,
+                                                                )
+                                                            {
+                                                                model.model.modls.push((
+                                                                    file_name.clone(),
+                                                                    Some(modl_data),
+                                                                ));
+                                                                model.changed.modls.push(true);
+                                                                true
+                                                            } else {
+                                                                false
+                                                            }
+                                                        }
+                                                        "nusktb" => {
+                                                            if let Ok(skel_data) =
+                                                                SkelData::from_file(
+                                                                    &source_full_path,
+                                                                )
+                                                            {
+                                                                model.model.skels.push((
+                                                                    file_name.clone(),
+                                                                    Some(skel_data),
+                                                                ));
+                                                                model.changed.skels.push(true);
+                                                                true
+                                                            } else {
+                                                                false
+                                                            }
+                                                        }
+                                                        _ => false,
+                                                    };
+
+                                                    if load_success {
+                                                        files_loaded += 1;
+                                                    }
+                                                }
+
+                                                // Add to found files list for display
+                                                let shared_file = SharedFileInfo {
+                                                    source_path: source_path.clone(),
+                                                    target_path: format!("/{}/", target_alt),
+                                                    source_alt: source_alt.clone(),
+                                                    file_name,
+                                                };
+                                                self.ui_state
+                                                    .shared_state
+                                                    .found_shared_files
+                                                    .push(shared_file);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Trigger single render update after loading all files
+                        if files_loaded > 0 {
+                            self.render_actions.push_back(RenderAction::Model(
+                                RenderModelAction::Update(folder_index),
+                            ));
+                            self.should_update_thumbnails = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn load_shared_file(&mut self, shared_file: &SharedFileInfo, folder_index: usize) {
+        if let Some(mod_root) = &self.ui_state.shared_state.mod_root_path {
+            // Construct the full path to the source file
+            let source_full_path = mod_root.join(shared_file.source_path.replace("/", "\\"));
+
+            if source_full_path.exists() {
+                // Load the file into the current model
+                if let Some(model) = self.models.get_mut(folder_index) {
+                    match shared_file.file_name.split('.').last() {
+                        Some("nutexb") => {
+                            // Load as nutexb - parse the file properly
+                            if let Ok(nutexb_file) =
+                                nutexb::NutexbFile::read_from_file(&source_full_path)
+                            {
+                                // Check if file already exists to avoid duplicates
+                                let file_exists = model
+                                    .model
+                                    .nutexbs
+                                    .iter()
+                                    .any(|(name, _)| name == &shared_file.file_name);
+                                if !file_exists {
+                                    // Add to nutexbs list
+                                    model
+                                        .model
+                                        .nutexbs
+                                        .push((shared_file.file_name.clone(), Some(nutexb_file)));
+                                    model.changed.nutexbs.push(true);
+
+                                    // Trigger render update
+                                    self.render_actions.push_back(RenderAction::Model(
+                                        RenderModelAction::Update(folder_index),
+                                    ));
+                                    self.should_update_thumbnails = true;
+                                }
+                            }
+                        }
+                        Some("numatb") => {
+                            // Load as material - parse the file properly
+                            if let Ok(matl_data) = MatlData::from_file(&source_full_path) {
+                                // Check if file already exists to avoid duplicates
+                                let file_exists = model
+                                    .model
+                                    .matls
+                                    .iter()
+                                    .any(|(name, _)| name == &shared_file.file_name);
+                                if !file_exists {
+                                    // Add to matls list
+                                    model
+                                        .model
+                                        .matls
+                                        .push((shared_file.file_name.clone(), Some(matl_data)));
+                                    model.changed.matls.push(true);
+
+                                    // Trigger render update
+                                    self.render_actions.push_back(RenderAction::Model(
+                                        RenderModelAction::UpdateMaterials {
+                                            model_index: folder_index,
+                                            modl: model.model.find_modl().cloned(),
+                                            matl: model.model.find_matl().cloned(),
+                                        },
+                                    ));
+                                }
+                            }
+                        }
+                        Some("numshb") => {
+                            // Load as mesh - parse the file properly
+                            if let Ok(mesh_data) = MeshData::from_file(&source_full_path) {
+                                // Check if file already exists to avoid duplicates
+                                let file_exists = model
+                                    .model
+                                    .meshes
+                                    .iter()
+                                    .any(|(name, _)| name == &shared_file.file_name);
+                                if !file_exists {
+                                    // Add to meshes list
+                                    model
+                                        .model
+                                        .meshes
+                                        .push((shared_file.file_name.clone(), Some(mesh_data)));
+                                    model.changed.meshes.push(true);
+
+                                    // Trigger render update
+                                    self.render_actions.push_back(RenderAction::Model(
+                                        RenderModelAction::Update(folder_index),
+                                    ));
+                                    self.should_update_thumbnails = true;
+                                }
+                            }
+                        }
+                        Some("numdlb") => {
+                            // Load as model - parse the file properly
+                            if let Ok(modl_data) = ModlData::from_file(&source_full_path) {
+                                // Check if file already exists to avoid duplicates
+                                let file_exists = model
+                                    .model
+                                    .modls
+                                    .iter()
+                                    .any(|(name, _)| name == &shared_file.file_name);
+                                if !file_exists {
+                                    // Add to modls list
+                                    model
+                                        .model
+                                        .modls
+                                        .push((shared_file.file_name.clone(), Some(modl_data)));
+                                    model.changed.modls.push(true);
+
+                                    // Trigger render update
+                                    self.render_actions.push_back(RenderAction::Model(
+                                        RenderModelAction::UpdateMaterials {
+                                            model_index: folder_index,
+                                            modl: model.model.find_modl().cloned(),
+                                            matl: model.model.find_matl().cloned(),
+                                        },
+                                    ));
+                                }
+                            }
+                        }
+                        Some("nusktb") => {
+                            // Load as skeleton - parse the file properly
+                            if let Ok(skel_data) = SkelData::from_file(&source_full_path) {
+                                // Check if file already exists to avoid duplicates
+                                let file_exists = model
+                                    .model
+                                    .skels
+                                    .iter()
+                                    .any(|(name, _)| name == &shared_file.file_name);
+                                if !file_exists {
+                                    // Add to skels list
+                                    model
+                                        .model
+                                        .skels
+                                        .push((shared_file.file_name.clone(), Some(skel_data)));
+                                    model.changed.skels.push(true);
+
+                                    // Trigger render update
+                                    self.render_actions.push_back(RenderAction::Model(
+                                        RenderModelAction::Update(folder_index),
+                                    ));
+                                    self.should_update_thumbnails = true;
+                                }
+                            }
+                        }
+                        _ => {
+                            // Handle other file types as needed
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn extract_mod_root_path(folder_path: &Path) -> Option<PathBuf> {
+    // Navigate up the directory tree to find the mod root
+    // The mod root should contain a config.json file
+    let mut current_path = folder_path.to_path_buf();
+
+    // Go up until we find a config.json file or reach the root
+    loop {
+        let config_path = current_path.join("config.json");
+        if config_path.exists() {
+            return Some(current_path);
+        }
+
+        if !current_path.pop() {
+            break;
+        }
+    }
+
+    None
+}
+
+fn extract_alt_from_path(path: &str) -> Option<String> {
+    // Extract alt name from path like "fighter/ganon/model/body/c104/alp_brolyz_001_col.nutexb"
+    let parts: Vec<&str> = path.split('/').collect();
+    for part in parts {
+        if part.starts_with('c')
+            && part.len() >= 2
+            && part.chars().skip(1).all(|c| c.is_ascii_digit())
+        {
+            return Some(part.to_string());
+        }
+    }
+    None
+}
+
+fn is_model_file(path: &str) -> bool {
+    // Check if the file is a model-related file (only textures and materials)
+    // Exclude motion/animation files like nuanmb, nurmdb, etc.
+    let extension = path.split('.').last().unwrap_or("");
+    matches!(
+        extension,
+        "nutexb" | "numatb" | "numshb" | "numdlb" | "nusktb"
+    )
 }
 
 fn find_file<'a, T>(files: &'a [(String, FileResult<T>)], name: &str) -> Option<&'a T> {
@@ -1721,16 +2486,16 @@ fn mesh_list(ctx: &Context, app: &mut SsbhApp, ui: &mut Ui, render_state: &mut R
     }
 }
 
-fn log_level_icon(ui: &mut Ui, level: &log::Level) {
+fn log_level_icon(ui: &mut Ui, level: &::log::Level) {
     match level {
-        log::Level::Error => {
-            error_icon(ui);
+        ::log::Level::Error => {
+            ui.label(egui::RichText::new("🔴").size(12.0));
         }
-        log::Level::Warn => {
-            warning_icon(ui);
+        ::log::Level::Warn => {
+            ui.label(egui::RichText::new("🟡").size(12.0));
         }
-        log::Level::Info => (),
-        log::Level::Debug => (),
-        log::Level::Trace => (),
+        ::log::Level::Info => (),
+        ::log::Level::Debug => (),
+        ::log::Level::Trace => (),
     }
 }

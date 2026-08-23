@@ -121,6 +121,7 @@ pub fn show_folder_files(
         folder_index,
         &mut ui_state.selected_folder_index,
         &mut ui_state.open_nutexb,
+        &mut ui_state.nutexb_editor,
     );
 }
 
@@ -130,6 +131,7 @@ fn list_nutexb_files(
     folder_index: usize,
     selected_folder_index: &mut Option<usize>,
     selected_file_index: &mut Option<usize>,
+    nutexb_editor: &mut crate::app::NutexbEditorState,
 ) {
     // Show missing textures required by the matl.
     for e in &model.validation.matl_errors {
@@ -162,15 +164,49 @@ fn list_nutexb_files(
                 );
             }
 
-            let response = if !validation_errors.is_empty() {
-                file_button_with_errors(ui, file, &validation_errors)
-            } else {
-                ui.button(file)
-            };
+            if nutexb_editor.renaming == Some((folder_index, i)) {
+                // Show an inline text edit for renaming the file.
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut nutexb_editor.rename_text)
+                        .desired_width(150.0)
+                        .hint_text("name"),
+                );
+                response.request_focus();
+                ui.label(".nutexb");
 
-            if response.clicked() {
-                *selected_folder_index = Some(folder_index);
-                *selected_file_index = Some(i);
+                let confirm = ui.button("✔").on_hover_text("Confirm rename").clicked();
+                let cancel = ui.button("✖").on_hover_text("Cancel").clicked();
+
+                let enter =
+                    response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+
+                if (confirm || enter) && !nutexb_editor.rename_text.trim().is_empty() {
+                    nutexb_editor.commit_rename = true;
+                } else if cancel || escape {
+                    nutexb_editor.renaming = None;
+                    nutexb_editor.rename_text.clear();
+                }
+            } else {
+                let response = if !validation_errors.is_empty() {
+                    file_button_with_errors(ui, file, &validation_errors)
+                } else {
+                    ui.button(file)
+                };
+
+                if response.clicked() {
+                    *selected_folder_index = Some(folder_index);
+                    *selected_file_index = Some(i);
+                }
+
+                response.context_menu(|ui| {
+                    if ui.button("Rename...").clicked() {
+                        nutexb_editor.renaming = Some((folder_index, i));
+                        nutexb_editor.rename_text =
+                            file.strip_suffix(".nutexb").unwrap_or(file).to_owned();
+                        nutexb_editor.commit_rename = false;
+                    }
+                });
             }
         });
     }

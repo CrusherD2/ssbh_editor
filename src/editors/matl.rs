@@ -14,8 +14,8 @@ use crate::{
     EditorResponse,
 };
 use egui::{
-    load::SizedTexture, special_emojis::GITHUB, Button, CentralPanel, CollapsingHeader, ComboBox,
-    Context, DragValue, Grid, Label, RichText, ScrollArea, Sense, SidePanel, TextEdit,
+    load::SizedTexture, special_emojis::GITHUB, Area, Button, CentralPanel, CollapsingHeader, ComboBox,
+    Context, DragValue, Grid, Label, Order, Pos2, Rect, RichText, ScrollArea, Sense, SidePanel, TextEdit,
     TextWrapMode, TopBottomPanel, Ui, Window,
 };
 use egui_dnd::dnd;
@@ -1461,17 +1461,220 @@ fn edit_color4f_rgba(ui: &mut Ui, data: &mut Color4f) -> bool {
         (255.0 * data.b) as u8,
         (255.0 * data.a) as u8,
     ];
-    if ui
-        .color_edit_button_srgba_unmultiplied(&mut color)
-        .changed()
-    {
+    
+    let mut changed = false;
+    let popup_id = ui.id().with("color_picker_popup");
+    let popup_rect_id = ui.id().with("popup_rect");
+    let hex_id = ui.id().with("hex_input");
+    let hex_rgba_id = ui.id().with("hex_rgba_input");
+    
+    // Calculate hex values for display
+    let hex = format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]);
+    let hex_with_alpha = format!("#{:02X}{:02X}{:02X}{:02X}", color[0], color[1], color[2], color[3]);
+    
+    // Show color picker button
+    let picker_response = ui.color_edit_button_srgba_unmultiplied(&mut color);
+    if picker_response.changed() {
         data.r = (color[0] as f32) / 255.0;
         data.g = (color[1] as f32) / 255.0;
         data.b = (color[2] as f32) / 255.0;
         data.a = (color[3] as f32) / 255.0;
-        true
+        changed = true;
+        // Clear the hex input state when color changes from picker
+        ui.memory_mut(|m| {
+            m.data.remove::<String>(hex_id);
+            m.data.remove::<String>(hex_rgba_id);
+        });
+    }
+    
+    // Track when color picker popup should be shown
+    // We'll show hex values whenever the color picker button is clicked
+    let popup_state_id = ui.id().with("color_picker_open_state");
+    let mut color_picker_open = ui.memory(|m| {
+        m.data.get_temp::<bool>(popup_state_id).unwrap_or(false)
+    });
+    
+    // Track when color picker button is clicked to show hex popup
+    if picker_response.clicked() {
+        color_picker_open = !color_picker_open;
+        ui.memory_mut(|m| {
+            m.data.insert_temp(popup_state_id, color_picker_open);
+        });
+    }
+    
+    // Show hex values in a popup that appears when the color picker is open
+    // This will appear integrated with egui's color picker popup
+    if color_picker_open {
+        // Position the popup below the color picker button
+        let popup_pos = Pos2::new(
+            picker_response.rect.left(),
+            picker_response.rect.bottom() + 4.0,
+        );
+        
+        Area::new(popup_id)
+            .order(Order::Foreground)
+            .fixed_pos(popup_pos)
+            .show(ui.ctx(), |ui: &mut Ui| {
+                ui.set_min_width(240.0);
+                
+                // Hex RGB input
+                ui.horizontal(|ui: &mut Ui| {
+                    ui.label("Hex RGB:");
+                    let mut hex_text = ui.memory(|m| {
+                        m.data
+                            .get_temp::<String>(hex_id)
+                            .unwrap_or_else(|| hex.clone())
+                    });
+                    
+                    // Update hex text if color changed externally (not from hex input)
+                    if !ui.memory(|m| m.has_focus(hex_id)) {
+                        hex_text = format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]);
+                    }
+                    
+                    let hex_response = ui.add_sized(
+                        [100.0, 20.0],
+                        TextEdit::singleline(&mut hex_text)
+                            .id(hex_id)
+                            .desired_width(100.0)
+                            .hint_text("#RRGGBB"),
+                    );
+                    
+                    if hex_response.changed() {
+                        ui.memory_mut(|m| m.data.insert_temp::<String>(hex_id, hex_text.clone()));
+                        if let Ok(parsed_color) = parse_hex_color(&hex_text) {
+                            if parsed_color.len() >= 3 {
+                                color[0] = parsed_color[0];
+                                color[1] = parsed_color[1];
+                                color[2] = parsed_color[2];
+                                data.r = (color[0] as f32) / 255.0;
+                                data.g = (color[1] as f32) / 255.0;
+                                data.b = (color[2] as f32) / 255.0;
+                                changed = true;
+                            }
+                        }
+                    }
+                    
+                    // Copy button for RGB hex
+                    if ui.small_button("📋").on_hover_text("Copy RGB hex").clicked() {
+                        ui.ctx().copy_text(format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]));
+                    }
+                });
+                
+                // Hex RGBA input
+                ui.horizontal(|ui: &mut Ui| {
+                    ui.label("Hex RGBA:");
+                    let mut hex_rgba_text = ui.memory(|m| {
+                        m.data
+                            .get_temp::<String>(hex_rgba_id)
+                            .unwrap_or_else(|| hex_with_alpha.clone())
+                    });
+                    
+                    // Update hex text if color changed externally (not from hex input)
+                    if !ui.memory(|m| m.has_focus(hex_rgba_id)) {
+                        hex_rgba_text = format!("#{:02X}{:02X}{:02X}{:02X}", color[0], color[1], color[2], color[3]);
+                    }
+                    
+                    let hex_rgba_response = ui.add_sized(
+                        [120.0, 20.0],
+                        TextEdit::singleline(&mut hex_rgba_text)
+                            .id(hex_rgba_id)
+                            .desired_width(120.0)
+                            .hint_text("#RRGGBBAA"),
+                    );
+                    
+                    if hex_rgba_response.changed() {
+                        ui.memory_mut(|m| m.data.insert_temp::<String>(hex_rgba_id, hex_rgba_text.clone()));
+                        if let Ok(parsed_color) = parse_hex_color(&hex_rgba_text) {
+                            if parsed_color.len() >= 3 {
+                                color[0] = parsed_color[0];
+                                color[1] = parsed_color[1];
+                                color[2] = parsed_color[2];
+                                data.r = (color[0] as f32) / 255.0;
+                                data.g = (color[1] as f32) / 255.0;
+                                data.b = (color[2] as f32) / 255.0;
+                                if parsed_color.len() > 3 {
+                                    color[3] = parsed_color[3];
+                                    data.a = (color[3] as f32) / 255.0;
+                                }
+                                changed = true;
+                            }
+                        }
+                    }
+                    
+                    // Copy button for RGBA hex
+                    if ui.small_button("📋").on_hover_text("Copy RGBA hex").clicked() {
+                        ui.ctx().copy_text(format!("#{:02X}{:02X}{:02X}{:02X}", color[0], color[1], color[2], color[3]));
+                    }
+                });
+                
+                ui.add_space(4.0);
+                
+                // Paste button
+                ui.horizontal(|ui: &mut Ui| {
+                    if ui.button("Paste Hex").clicked() {
+                        // Request focus on hex field to allow pasting
+                        ui.memory_mut(|m| m.request_focus(hex_id));
+                    }
+                });
+                
+                // Store the popup rect for click detection
+                ui.memory_mut(|m| {
+                    m.data.insert_temp(popup_rect_id, ui.min_rect());
+                });
+            });
+    }
+    
+    // Close hex popup if user clicks outside (check after rendering popup)
+    if color_picker_open {
+        let clicked_elsewhere = ui.ctx().input(|i| {
+            if let Some(pos) = i.pointer.interact_pos() {
+                if i.pointer.any_click() {
+                    // Check if click was outside both the picker button and the popup area
+                    let outside_picker = !picker_response.rect.contains(pos);
+                    let inside_popup = ui.ctx().memory(|m| {
+                        m.data.get_temp::<Rect>(popup_rect_id)
+                            .map_or(false, |rect| rect.contains(pos))
+                    });
+                    outside_picker && !inside_popup
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        });
+        
+        if clicked_elsewhere {
+            color_picker_open = false;
+            ui.memory_mut(|m| {
+                m.data.insert_temp(popup_state_id, false);
+            });
+        }
+    }
+    
+    changed
+}
+
+fn parse_hex_color(hex: &str) -> Result<Vec<u8>, ()> {
+    let hex = hex.trim().trim_start_matches('#');
+    
+    if hex.len() == 6 {
+        // RGB format
+        Ok(vec![
+            u8::from_str_radix(&hex[0..2], 16).map_err(|_| ())?,
+            u8::from_str_radix(&hex[2..4], 16).map_err(|_| ())?,
+            u8::from_str_radix(&hex[4..6], 16).map_err(|_| ())?,
+        ])
+    } else if hex.len() == 8 {
+        // RGBA format
+        Ok(vec![
+            u8::from_str_radix(&hex[0..2], 16).map_err(|_| ())?,
+            u8::from_str_radix(&hex[2..4], 16).map_err(|_| ())?,
+            u8::from_str_radix(&hex[4..6], 16).map_err(|_| ())?,
+            u8::from_str_radix(&hex[6..8], 16).map_err(|_| ())?,
+        ])
     } else {
-        false
+        Err(())
     }
 }
 

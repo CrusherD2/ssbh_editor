@@ -12,6 +12,9 @@ pub struct ModelFolderState {
     pub changed: FileChanged,
     pub swing_prc: Option<SwingPrc>, // TODO: Add animation slots?
     pub is_meshlist_open: bool,
+    /// World space offset applied when rendering for side-by-side comparisons.
+    /// This does not modify the model data on disk.
+    pub model_translation: glam::Vec3,
 }
 
 impl ModelFolderState {
@@ -29,6 +32,7 @@ impl ModelFolderState {
             changed,
             swing_prc,
             is_meshlist_open: true,
+            model_translation: glam::Vec3::ZERO,
         }
     }
 
@@ -154,6 +158,7 @@ mod tests {
             validation: ModelValidationErrors::default(),
             changed: FileChanged::default(),
             is_meshlist_open: true,
+            model_translation: glam::Vec3::ZERO,
         }
     }
 
@@ -185,6 +190,7 @@ mod tests {
             validation: ModelValidationErrors::default(),
             changed: FileChanged::default(),
             is_meshlist_open: true,
+            model_translation: glam::Vec3::ZERO,
         }
     }
 

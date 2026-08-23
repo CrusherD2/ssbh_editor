@@ -185,8 +185,19 @@ fn anim_combo_box(
     // TODO: How to cleanly implement change tracking for complex editors?
     let mut changed = false;
 
+    // Collect all available animations in order for scroll navigation
+    let mut all_animations: Vec<AnimationIndex> = Vec::new();
+    for (folder_index, folder) in anim_folders.iter().rev() {
+        for anim_index in 0..folder.model.anims.len() {
+            all_animations.push(AnimationIndex {
+                folder_index: *folder_index,
+                anim_index,
+            });
+        }
+    }
+
     // TODO: Reset animations?
-    egui::ComboBox::from_id_salt(id)
+    let response = egui::ComboBox::from_id_salt(id)
         .width(200.0)
         .selected_text(name)
         .show_ui(ui, |ui| {
@@ -210,6 +221,63 @@ fn anim_combo_box(
                 }
             }
         });
+
+    // Handle mouse wheel scrolling to change animations
+    let combo_response = response.response;
+    if combo_response.hovered() {
+        // Only react to actual wheel events from this frame.
+        // Aggregate all MouseWheel events and collapse to a single step (-1, 0, +1).
+        // Use only the latest MouseWheel event this frame. If none, do nothing.
+        let step = ui.ctx().input(|i| {
+            for e in i.events.iter().rev() {
+                if let egui::Event::MouseWheel { delta, .. } = e {
+                    return delta.y.signum() as i32;
+                }
+            }
+            0
+        });
+        if step != 0 {
+            // Find current animation index in the list
+            let current_index = anim_slot.animation.as_ref().and_then(|current_anim| {
+                all_animations.iter().position(|anim| {
+                    anim.folder_index == current_anim.folder_index
+                        && anim.anim_index == current_anim.anim_index
+                })
+            });
+
+            if let Some(current_idx) = current_index {
+                let new_index = if step > 0 {
+                    // Scroll up - go to previous animation
+                    if current_idx > 0 {
+                        current_idx - 1
+                    } else {
+                        all_animations.len() - 1 // Wrap around to last
+                    }
+                } else {
+                    // Scroll down - go to next animation
+                    if current_idx < all_animations.len() - 1 {
+                        current_idx + 1
+                    } else {
+                        0 // Wrap around to first
+                    }
+                };
+
+                if new_index != current_idx {
+                    anim_slot.animation = Some(all_animations[new_index]);
+                    changed = true;
+                }
+            } else if !all_animations.is_empty() {
+                // No animation selected, select first/last based on scroll direction
+                let new_index = if step > 0 {
+                    all_animations.len() - 1 // Scroll up - go to last
+                } else {
+                    0 // Scroll down - go to first
+                };
+                anim_slot.animation = Some(all_animations[new_index]);
+                changed = true;
+            }
+        }
+    }
 
     changed
 }

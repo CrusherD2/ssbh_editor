@@ -12,7 +12,7 @@ use egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use log::error;
 use nutexb_wgpu::TextureRenderer;
 use ssbh_editor::{
-    app::{RenderAction, SsbhApp, UiState},
+    app::{RenderAction, ScreenshotSettings, SsbhApp, UiState},
     checkerboard_texture, default_fonts, default_text_styles,
     material::load_material_presets,
     path::{presets_file, PROJECT_DIR},
@@ -230,6 +230,7 @@ fn create_app(
         screenshot_to_render: None,
         animation_gif_to_render: None,
         animation_image_sequence_to_render: None,
+        screenshot_settings: ScreenshotSettings::default(),
         markdown_cache: CommonMarkCache::default(),
         previous_viewport_width: 512.0,
         previous_viewport_height: 512.0,

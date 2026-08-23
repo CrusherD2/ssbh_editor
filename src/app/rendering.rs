@@ -29,6 +29,20 @@ impl SsbhApp {
             self.preferences.viewport_color,
         );
 
+        // Keep each render model's world offset in sync with its folder.
+        // Render models reset to the identity transform when rebuilt, so this
+        // reapplies the move tool offsets after refreshes without redundant writes.
+        for (render_model, model) in render_state
+            .render_models
+            .iter_mut()
+            .zip(self.models.iter())
+        {
+            let transform = glam::Mat4::from_translation(model.model_translation);
+            if render_model.model_transform() != transform {
+                render_model.set_model_transform(queue, transform);
+            }
+        }
+
         // TODO: Does this need to be updated every frame?
         update_camera(
             queue,
@@ -161,7 +175,7 @@ impl SsbhApp {
     }
 }
 
-fn update_camera(
+pub fn update_camera(
     queue: &wgpu::Queue,
     renderer: &mut SsbhRenderer,
     camera_state: &mut CameraState,
