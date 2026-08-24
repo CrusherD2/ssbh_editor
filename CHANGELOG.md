@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## unreleased
 
+## 0.11.6 - 2026-08-23
+### Added
+* Added Automatically Download Updates in Preferences. When a new version is available, the Windows build is downloaded next to the current program. The New Release window also has a Download Update button.
+
+### Fixed
+* Fixed camera animations turning off when hovering the viewport. A loaded camera anim now stays applied until you actually move the camera.
+
 ## 0.11.5 - 2026-08-23
 ### Changed
 * Region screenshots now capture the 3D viewport with a transparent background, matching the Screenshot button.
