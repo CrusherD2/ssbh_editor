@@ -201,42 +201,167 @@ fn anim_combo_box(
         }
     }
 
-    let response = egui::ComboBox::from_id_salt(id)
-        .width(200.0)
-        .selected_text(name)
-        // Keep the popup open while expanding/collapsing folders.
-        // Close it when an animation is chosen, or when clicking outside.
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show_ui(ui, |ui| {
-            // Iterate in decreasing order of affinity with the model folder.
-            for (i, (folder_index, folder)) in anim_folders.iter().rev().enumerate() {
-                egui::CollapsingHeader::new(folder_display_name(folder))
-                    .id_salt(id.with(("folder", *folder_index)))
-                    .default_open(i == 0)
-                    .show(ui, |ui| {
-                        for (anim_index, (name, _)) in folder.model.anims.iter().enumerate() {
-                            let available_anim = AnimationIndex {
-                                folder_index: *folder_index,
-                                anim_index,
-                            };
+    let combo_width = 200.0;
+    let (button_rect, combo_response) = ui.allocate_exact_size(
+        egui::vec2(combo_width, ui.spacing().interact_size.y),
+        egui::Sense::click(),
+    );
+    let popup_id = id.with("popup");
+    let open_id = id.with("popup_open");
+    let resize_id = id.with("popup_resize");
+    let mut is_open = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
 
-                            let anim_response = ui.selectable_value(
-                                &mut anim_slot.animation,
-                                Some(available_anim),
-                                name,
-                            );
-                            // Return true if any animation is selected.
-                            changed |= anim_response.changed();
-                            if anim_response.clicked() {
-                                ui.close_kind(egui::UiKind::Menu);
+    if ui.is_rect_visible(button_rect) {
+        let visuals = if is_open {
+            &ui.visuals().widgets.open
+        } else {
+            ui.style().interact(&combo_response)
+        };
+        ui.painter().rect(
+            button_rect.expand(visuals.expansion),
+            visuals.corner_radius,
+            visuals.weak_bg_fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+
+        let icon_size = egui::Vec2::splat(ui.spacing().icon_width);
+        let icon_rect = egui::Align2::RIGHT_CENTER.align_size_within_rect(
+            icon_size,
+            button_rect.shrink2(ui.spacing().button_padding),
+        );
+        let icon_rect = egui::Rect::from_center_size(
+            icon_rect.center(),
+            egui::vec2(icon_rect.width() * 0.7, icon_rect.height() * 0.45),
+        );
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                icon_rect.left_top(),
+                icon_rect.right_top(),
+                icon_rect.center_bottom(),
+            ],
+            visuals.fg_stroke.color,
+            egui::Stroke::NONE,
+        ));
+
+        let text_galley = egui::WidgetText::from(name).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            icon_rect.left() - button_rect.left() - ui.spacing().button_padding.x * 2.0,
+            egui::TextStyle::Button,
+        );
+        let text_pos = egui::Align2::LEFT_CENTER.align_size_within_rect(
+            text_galley.size(),
+            button_rect.shrink2(ui.spacing().button_padding),
+        );
+        ui.painter()
+            .galley(text_pos.min, text_galley, visuals.text_color());
+    }
+
+    if combo_response.clicked() {
+        is_open = !is_open;
+    }
+
+    let popup_height = (ui.ctx().viewport_rect().bottom() - button_rect.bottom() - 8.0).max(200.0);
+    // Area remembers last height, so collapsing a folder pins a short size.
+    // Re-measure after open/toggle so the list can grow again.
+    let needs_resize = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(resize_id).unwrap_or(false));
+
+    if is_open {
+        let mut folder_toggled = false;
+        let popup_response = egui::Area::new(popup_id)
+            .kind(egui::UiKind::Menu)
+            .order(egui::Order::Foreground)
+            .fixed_pos(button_rect.left_bottom())
+            .default_width(combo_width)
+            .default_height(popup_height)
+            .constrain(true)
+            .movable(false)
+            .sizing_pass(needs_resize)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(combo_width);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    egui::ScrollArea::vertical()
+                        .max_height(popup_height)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for (folder_index, folder) in anim_folders.iter().rev() {
+                                let header_id =
+                                    ui.make_persistent_id(id.with(("folder", *folder_index)));
+                                let mut state = CollapsingState::load_with_default_open(
+                                    ui.ctx(),
+                                    header_id,
+                                    true,
+                                );
+                                let header_response = ui.horizontal(|ui| {
+                                    let toggle = state.show_toggle_button(
+                                        ui,
+                                        egui::collapsing_header::paint_default_icon,
+                                    );
+                                    ui.label(folder_display_name(folder));
+                                    toggle
+                                });
+                                if header_response.inner.clicked() {
+                                    folder_toggled = true;
+                                } else if header_response.response.clicked() {
+                                    state.toggle(ui);
+                                    folder_toggled = true;
+                                }
+                                if state.is_open() {
+                                    ui.indent(header_id, |ui| {
+                                        for (anim_index, (name, _)) in
+                                            folder.model.anims.iter().enumerate()
+                                        {
+                                            let available_anim = AnimationIndex {
+                                                folder_index: *folder_index,
+                                                anim_index,
+                                            };
+
+                                            let anim_response = ui.selectable_value(
+                                                &mut anim_slot.animation,
+                                                Some(available_anim),
+                                                name,
+                                            );
+                                            changed |= anim_response.changed();
+                                            if anim_response.clicked() {
+                                                is_open = false;
+                                            }
+                                        }
+                                    });
+                                }
+                                state.store(ui.ctx());
                             }
-                        }
-                    });
-            }
-        });
+                        });
+                });
+            });
+
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(resize_id, folder_toggled));
+        if folder_toggled {
+            ui.ctx().request_repaint();
+        }
+
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            is_open = false;
+        } else if ui.input(|i| i.pointer.any_click())
+            && let Some(pos) = ui.ctx().pointer_interact_pos()
+            && !button_rect.contains(pos)
+            && !popup_response.response.rect.contains(pos)
+        {
+            is_open = false;
+        }
+    } else {
+        ui.ctx().data_mut(|d| d.insert_temp(resize_id, true));
+    }
+
+    ui.ctx().data_mut(|d| d.insert_temp(open_id, is_open));
 
     // Handle mouse wheel scrolling to change animations
-    let combo_response = response.response;
     if combo_response.hovered() {
         // Only react to actual wheel events from this frame.
         // Aggregate all MouseWheel events and collapse to a single step (-1, 0, +1).

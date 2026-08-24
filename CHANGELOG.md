@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## unreleased
 
+## 0.11.3 - 2026-08-23
+### Added
+* Added a Whole frames checkbox next to Loop. When enabled, animation playback advances one whole frame at a time instead of interpolating between frames.
+
+### Fixed
+* Fixed the animation slot dropdown so collapsing and reopening a folder grows the list again instead of staying short.
+
 ## 0.11.2 - 2026-08-23
 ### Added
 * Added Screenshot and Record GIF buttons to the animation bar. Screenshots copy a 2K viewport image to the clipboard. GIFs record the full animation at 1080p and copy to the clipboard.

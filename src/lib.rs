@@ -459,6 +459,8 @@ pub struct AnimationState {
     pub current_frame: f32,
     pub is_playing: bool,
     pub should_loop: bool,
+    pub whole_frames: bool,
+    pub whole_frame_remainder: f32,
     pub playback_speed: f32,
     pub should_update_animations: bool,
     pub selected_folder: usize,
@@ -478,6 +480,8 @@ impl Default for AnimationState {
             selected_folder: 0,
             selected_slot: 0,
             should_loop: true,
+            whole_frames: false,
+            whole_frame_remainder: 0.0,
             playback_speed: 1.0,
         }
     }

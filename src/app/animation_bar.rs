@@ -49,14 +49,30 @@ pub fn display_animation_bar(
 
             // TODO: Custom checkbox widget so label is on the left side.
             ui.checkbox(&mut animation_state.should_loop, "Loop");
+            if ui
+                .checkbox(&mut animation_state.whole_frames, "Whole frames")
+                .on_hover_text(
+                    "Play only whole frames instead of interpolating between them. Useful for animations with hard cuts.",
+                )
+                .changed()
+                && animation_state.whole_frames
+            {
+                animation_state.current_frame = animation_state.current_frame.floor();
+                animation_state.whole_frame_remainder = 0.0;
+                animation_state.should_update_animations = true;
+            }
         });
         ui.horizontal_centered(|ui| {
             // TODO: How to fill available space?
             // TODO: Get the space that would normally be taken up by the central panel?
             ui.spacing_mut().slider_width = (ui.available_width() - 520.0).max(0.0);
 
-            // Only round frames when not playing to avoid messing up interpolation.
-            let step = if animation_state.is_playing { 0.0 } else { 1.0 };
+            // Only round frames when not interpolating so playback can use sub-frames.
+            let step = if animation_state.is_playing && !animation_state.whole_frames {
+                0.0
+            } else {
+                1.0
+            };
 
             let response = ui.add(
                 // TODO: Show ticks?
@@ -120,14 +136,12 @@ pub fn display_animation_bar(
                 animation_state.is_playing = true;
             }
 
-            if ui
-                .add_sized(
-                    [60.0, 20.0],
-                    egui::DragValue::new(&mut animation_state.current_frame)
-                        .range(0.0..=final_frame_index),
-                )
-                .changed()
-            {
+            let mut frame_value = egui::DragValue::new(&mut animation_state.current_frame)
+                .range(0.0..=final_frame_index);
+            if animation_state.whole_frames {
+                frame_value = frame_value.min_decimals(0).max_decimals(0).speed(1.0);
+            }
+            if ui.add_sized([60.0, 20.0], frame_value).changed() {
                 // Manually trigger an update in case the playback is paused.
                 animation_state.should_update_animations = true;
             }

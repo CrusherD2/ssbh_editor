@@ -91,6 +91,7 @@ pub fn alts_list(app: &mut SsbhApp, ui: &mut Ui) {
                         let current_frame = app.animation_state.current_frame;
                         let is_playing = app.animation_state.is_playing;
                         let should_loop = app.animation_state.should_loop;
+                        let whole_frames = app.animation_state.whole_frames;
                         let playback_speed = app.animation_state.playback_speed;
                         let selected_folder = app.animation_state.selected_folder;
                         let selected_slot = app.animation_state.selected_slot;
@@ -103,6 +104,7 @@ pub fn alts_list(app: &mut SsbhApp, ui: &mut Ui) {
                         app.animation_state.current_frame = current_frame;
                         app.animation_state.is_playing = is_playing;
                         app.animation_state.should_loop = should_loop;
+                        app.animation_state.whole_frames = whole_frames;
                         app.animation_state.playback_speed = playback_speed;
                         app.animation_state.selected_folder = selected_folder;
                         app.animation_state.selected_slot = selected_slot;
@@ -274,6 +276,7 @@ pub fn apply_alt_files(
     let current_frame = animation_state.current_frame;
     let is_playing = animation_state.is_playing;
     let should_loop = animation_state.should_loop;
+    let whole_frames = animation_state.whole_frames;
     let playback_speed = animation_state.playback_speed;
     let selected_folder = animation_state.selected_folder;
     let selected_slot = animation_state.selected_slot;
@@ -355,6 +358,7 @@ pub fn apply_alt_files(
     animation_state.current_frame = current_frame;
     animation_state.is_playing = is_playing;
     animation_state.should_loop = should_loop;
+    animation_state.whole_frames = whole_frames;
     animation_state.playback_speed = playback_speed;
     animation_state.selected_folder = selected_folder;
     animation_state.selected_slot = selected_slot;

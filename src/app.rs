@@ -51,6 +51,7 @@ use std::{
     collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::Mutex,
+    time::Duration,
 };
 
 mod alts_list;
@@ -1341,8 +1342,11 @@ impl SsbhApp {
             );
         });
 
+        let remaining_height = ui.available_height();
         ScrollArea::vertical()
             .auto_shrink([false; 2])
+            .min_scrolled_height(remaining_height)
+            .max_height(remaining_height)
             .show(ui, |ui| match self.ui_state.right_panel_tab {
                 PanelTab::Mesh => mesh_list(self, ui, render_state),
                 PanelTab::Anim => anim_list(self, ui),
@@ -1419,12 +1423,14 @@ impl eframe::App for SsbhApp {
         if self.animation_state.is_playing {
             let final_frame_index = self.max_final_frame_index(render_state);
 
-            self.animation_state.current_frame = next_frame(
+            self.animation_state.current_frame = next_playback_frame(
                 self.animation_state.current_frame,
                 current_frame_start.duration_since(self.animation_state.previous_frame_start),
                 final_frame_index,
                 self.animation_state.playback_speed,
                 self.animation_state.should_loop,
+                self.animation_state.whole_frames,
+                &mut self.animation_state.whole_frame_remainder,
             );
             // eframe is reactive by default, so we need to repaint.
             ui.request_repaint();
@@ -1821,4 +1827,41 @@ fn log_level_icon(ui: &mut Ui, level: &log::Level) {
         log::Level::Debug => (),
         log::Level::Trace => (),
     }
+}
+
+fn next_playback_frame(
+    current_frame: f32,
+    time_since_last_frame: Duration,
+    final_frame_index: f32,
+    playback_speed: f32,
+    should_loop: bool,
+    whole_frames: bool,
+    whole_frame_remainder: &mut f32,
+) -> f32 {
+    if !whole_frames {
+        *whole_frame_remainder = 0.0;
+        return next_frame(
+            current_frame,
+            time_since_last_frame,
+            final_frame_index,
+            playback_speed,
+            should_loop,
+        );
+    }
+
+    // Keep leftover time so we still advance at 60 fps without interpolating poses.
+    *whole_frame_remainder +=
+        current_frame.fract() + time_since_last_frame.as_secs_f32() * 60.0 * playback_speed;
+    let steps = whole_frame_remainder.floor();
+    *whole_frame_remainder -= steps;
+
+    let mut frame = current_frame.floor() + steps;
+    if frame > final_frame_index && should_loop {
+        frame = if final_frame_index > 0.0 {
+            frame.rem_euclid(final_frame_index).floor()
+        } else {
+            0.0
+        };
+    }
+    frame
 }
