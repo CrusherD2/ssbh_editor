@@ -19,7 +19,9 @@ pub use device_info::device_info_window;
 pub use move_tool::move_tool_window;
 pub use new_release::{new_release_window, update_status_window};
 pub use preferences::preferences_window;
-pub use region_screenshot::{RegionScreenshotState, region_screenshot_overlay};
+pub use region_screenshot::{
+    PendingRegionCapture, RegionScreenshotState, region_screenshot_overlay,
+};
 pub use render_settings::render_settings_window;
 pub use screenshot_settings::screenshot_settings_window;
 pub use stage_lighting::stage_lighting_window;

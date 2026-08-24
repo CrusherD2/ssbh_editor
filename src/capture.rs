@@ -1,7 +1,10 @@
 use crate::{
     RenderState,
     app::SsbhApp,
-    clipboard::{copy_gif_to_clipboard, copy_image_file_to_clipboard},
+    clipboard::{
+        copy_gif_to_clipboard, copy_image_file_to_clipboard, copy_image_to_clipboard,
+        CLIPBOARD_CAPTURE_HEIGHT, CLIPBOARD_CAPTURE_WIDTH,
+    },
 };
 use std::{fs::File, io::BufWriter, path::PathBuf};
 
@@ -200,6 +203,92 @@ pub fn save_screenshot_to_clipboard(
 
     render_state.update_clear_color(app.preferences.viewport_color);
     Ok(())
+}
+
+const MIN_REGION_PIXELS: u32 = 2;
+
+/// Capture a region of the 3D viewport with a transparent background.
+pub fn save_region_screenshot_to_clipboard(
+    app: &mut SsbhApp,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    render_state: &mut RenderState,
+    selection: egui::Rect,
+    viewport: egui::Rect,
+    surface_format: wgpu::TextureFormat,
+) -> Result<(), String> {
+    let region = selection.intersect(viewport);
+    if region.width() < 1.0 || region.height() < 1.0 || !viewport.is_positive() {
+        render_state.update_clear_color(app.preferences.viewport_color);
+        return Err("Selected region did not cover the 3D viewport.".into());
+    }
+
+    let aspect = viewport.width() / viewport.height();
+    let (capture_width, capture_height) = capture_size_for_aspect(aspect);
+
+    let image = render_screenshot_at_resolution(
+        app,
+        device,
+        queue,
+        render_state,
+        capture_width,
+        capture_height,
+        surface_format,
+    );
+
+    // Strip wgpu row-alignment padding, then crop to the selected viewport region.
+    let image = crop_rgba_image(&image, 0, 0, capture_width, capture_height)
+        .ok_or_else(|| "Failed to crop screenshot padding.".to_owned())?;
+
+    let nx0 = ((region.min.x - viewport.min.x) / viewport.width()).clamp(0.0, 1.0);
+    let ny0 = ((region.min.y - viewport.min.y) / viewport.height()).clamp(0.0, 1.0);
+    let nx1 = ((region.max.x - viewport.min.x) / viewport.width()).clamp(0.0, 1.0);
+    let ny1 = ((region.max.y - viewport.min.y) / viewport.height()).clamp(0.0, 1.0);
+
+    let x = (nx0 * capture_width as f32).floor() as u32;
+    let y = (ny0 * capture_height as f32).floor() as u32;
+    let w = ((nx1 - nx0) * capture_width as f32).ceil() as u32;
+    let h = ((ny1 - ny0) * capture_height as f32).ceil() as u32;
+
+    let cropped = crop_rgba_image(&image, x, y, w.max(MIN_REGION_PIXELS), h.max(MIN_REGION_PIXELS))
+        .ok_or_else(|| "Selected region was too small to capture.".to_owned())?;
+
+    copy_image_to_clipboard(&cropped)?;
+    info!(
+        "Region screenshot copied to clipboard ({}x{})",
+        cropped.width(),
+        cropped.height()
+    );
+
+    render_state.update_clear_color(app.preferences.viewport_color);
+    Ok(())
+}
+
+fn capture_size_for_aspect(aspect: f32) -> (u32, u32) {
+    let target_w = CLIPBOARD_CAPTURE_WIDTH as f32;
+    let target_h = CLIPBOARD_CAPTURE_HEIGHT as f32;
+    if aspect >= target_w / target_h {
+        let height = (target_w / aspect).round().max(1.0) as u32;
+        (CLIPBOARD_CAPTURE_WIDTH, height)
+    } else {
+        let width = (target_h * aspect).round().max(1.0) as u32;
+        (width, CLIPBOARD_CAPTURE_HEIGHT)
+    }
+}
+
+fn crop_rgba_image(
+    image: &image::RgbaImage,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Option<image::RgbaImage> {
+    if width == 0 || height == 0 || x >= image.width() || y >= image.height() {
+        return None;
+    }
+    let width = width.min(image.width() - x);
+    let height = height.min(image.height() - y);
+    Some(image::imageops::crop_imm(image, x, y, width, height).to_image())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

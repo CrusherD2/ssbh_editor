@@ -14,11 +14,12 @@ use crate::{
     },
     capture::{
         GifRecordingState, GifRecordingTick, render_animation_to_gif,
-        render_animation_to_image_sequence, render_screenshot, save_screenshot_to_clipboard,
+        render_animation_to_image_sequence, render_screenshot, save_region_screenshot_to_clipboard,
+        save_screenshot_to_clipboard,
     },
     clipboard::{
         CLIPBOARD_CAPTURE_HEIGHT, CLIPBOARD_CAPTURE_WIDTH, GIF_CAPTURE_HEIGHT, GIF_CAPTURE_WIDTH,
-        TempCaptureStorage, copy_image_to_clipboard, crop_color_image_to_rgba,
+        TempCaptureStorage,
     },
     editors::{
         Editor,
@@ -36,8 +37,8 @@ use crate::{
     widgets::*,
 };
 use egui::{
-    Button, CentralPanel, CollapsingHeader, Context, Event, Panel, Response, RichText, ScrollArea,
-    Ui, ViewportCommand, collapsing_header::CollapsingState,
+    Button, CentralPanel, CollapsingHeader, Context, Panel, Response, RichText, ScrollArea, Ui,
+    collapsing_header::CollapsingState,
 };
 use egui_commonmark::CommonMarkCache;
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
@@ -616,6 +617,7 @@ impl SsbhApp {
         wgpu_state: &egui_wgpu::RenderState,
     ) {
         let rect = ui.available_rect_before_wrap();
+        self.region_screenshot.viewport_rect = rect;
 
         // Convert logical points to physical pixels.
         let scale_factor = ui.pixels_per_point();
@@ -834,56 +836,6 @@ impl SsbhApp {
         }
     }
 
-    fn process_region_screenshot_events(&mut self, ctx: &Context) {
-        let mut captured = None;
-        ctx.input(|i| {
-            for event in &i.events {
-                if let Event::Screenshot {
-                    image, user_data, ..
-                } = event
-                    && let Some(rect) = user_data
-                        .data
-                        .as_ref()
-                        .and_then(|data| data.downcast_ref::<egui::Rect>())
-                        .copied()
-                {
-                    captured = Some((image.clone(), rect));
-                }
-            }
-        });
-
-        let Some((image, rect)) = captured else {
-            return;
-        };
-
-        let pixels_per_point = ctx.pixels_per_point();
-        match crop_color_image_to_rgba(&image, rect, pixels_per_point) {
-            Some(cropped) => match copy_image_to_clipboard(&cropped) {
-                Ok(()) => {
-                    log::info!(
-                        "Region screenshot copied to clipboard ({}x{})",
-                        cropped.width(),
-                        cropped.height()
-                    );
-                    self.capture_notification = Some(CaptureNotification::new(
-                        ctx,
-                        "Region screenshot copied to clipboard",
-                    ));
-                }
-                Err(e) => {
-                    error!("{e}");
-                    self.capture_notification = Some(CaptureNotification::new(ctx, e));
-                }
-            },
-            None => {
-                self.capture_notification = Some(CaptureNotification::new(
-                    ctx,
-                    "Selected region was too small to capture",
-                ));
-            }
-        }
-    }
-
     fn process_capture_requests(
         &mut self,
         ctx: &Context,
@@ -909,6 +861,30 @@ impl SsbhApp {
                     self.capture_notification = Some(CaptureNotification::new(
                         ctx,
                         "Screenshot copied to clipboard",
+                    ));
+                }
+                Err(e) => {
+                    error!("{e}");
+                    self.capture_notification = Some(CaptureNotification::new(ctx, e));
+                }
+            }
+            self.animation_state.should_update_animations = true;
+        }
+
+        if let Some(pending) = self.region_screenshot.pending.take() {
+            match save_region_screenshot_to_clipboard(
+                self,
+                device,
+                queue,
+                render_state,
+                pending.selection,
+                pending.viewport,
+                surface_format,
+            ) {
+                Ok(()) => {
+                    self.capture_notification = Some(CaptureNotification::new(
+                        ctx,
+                        "Region screenshot copied to clipboard",
                     ));
                 }
                 Err(e) => {
@@ -1458,8 +1434,6 @@ impl eframe::App for SsbhApp {
     // TODO: split into view and update functions to simplify render updates (elm/mvu).
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let current_frame_start = std::time::Instant::now();
-        self.process_region_screenshot_events(ui.ctx());
-
         let binding = frame.wgpu_render_state();
         let wgpu_state = binding.as_ref().unwrap();
         let device = &wgpu_state.device;
@@ -1588,9 +1562,11 @@ impl eframe::App for SsbhApp {
             self.central_panel(ui, render_state, device, queue, wgpu_state);
         });
 
-        if let Some(rect) = region_screenshot_overlay(ui.ctx(), &mut self.region_screenshot) {
-            ui.ctx()
-                .send_viewport_cmd(ViewportCommand::Screenshot(egui::UserData::new(rect)));
+        if let Some(selection) = region_screenshot_overlay(ui.ctx(), &mut self.region_screenshot) {
+            self.region_screenshot.pending = Some(PendingRegionCapture {
+                selection,
+                viewport: self.region_screenshot.viewport_rect,
+            });
             ui.ctx().request_repaint();
         }
     }

@@ -9,10 +9,29 @@ const DIM_COLOR: Color32 = Color32::from_black_alpha(140);
 const SELECTION_BORDER: Color32 = Color32::from_rgb(255, 255, 255);
 const INSTRUCTION_BG: Color32 = Color32::from_black_alpha(180);
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy)]
+pub struct PendingRegionCapture {
+    pub selection: Rect,
+    pub viewport: Rect,
+}
+
+#[derive(Debug)]
 pub struct RegionScreenshotState {
     pub active: bool,
+    pub viewport_rect: Rect,
+    pub pending: Option<PendingRegionCapture>,
     drag_start: Option<Pos2>,
+}
+
+impl Default for RegionScreenshotState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            viewport_rect: Rect::ZERO,
+            pending: None,
+            drag_start: None,
+        }
+    }
 }
 
 impl RegionScreenshotState {

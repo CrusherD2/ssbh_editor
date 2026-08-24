@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## unreleased
 
+## 0.11.5 - 2026-08-23
+### Changed
+* Region screenshots now capture the 3D viewport with a transparent background, matching the Screenshot button.
+
 ## 0.11.4 - 2026-08-23
 ### Added
 * Added a region screenshot button next to Screenshot. Drag a rectangle over the window to copy that area to the clipboard, similar to the Windows snipping tool.
