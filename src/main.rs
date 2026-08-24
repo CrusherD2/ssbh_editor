@@ -245,6 +245,7 @@ fn create_app(
         temp_capture_storage: TempCaptureStorage::new(),
         screenshot_settings: Default::default(),
         region_screenshot: Default::default(),
+        update_download: Default::default(),
         markdown_cache: CommonMarkCache::default(),
         previous_viewport_width: 512.0,
         previous_viewport_height: 512.0,

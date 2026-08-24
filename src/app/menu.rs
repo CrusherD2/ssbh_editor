@@ -215,6 +215,11 @@ pub fn menu_bar(app: &mut SsbhApp, ui: &mut Ui) {
             if ui.button("Check for Updates").clicked() {
                 let info = crate::update::check_for_updates_now();
                 if info.should_show_update {
+                    if app.preferences.auto_download_updates
+                        && let Some(release) = &info.new_release
+                    {
+                        app.update_download.start_from_release(release);
+                    }
                     app.release_info = info;
                     app.ui_state.update_status_message = None;
                 } else if info.check_failed {

@@ -1,7 +1,12 @@
 use crate::path::last_update_check_file;
 use chrono::{DateTime, Utc};
-use log::error;
+use log::{error, info};
 use octocrab::models::repos::Release;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    thread,
+};
 
 pub struct LatestReleaseInfo {
     pub update_check_time: DateTime<Utc>,
@@ -14,6 +19,83 @@ pub struct LatestReleaseInfo {
 pub struct NewRelease {
     pub tag: String,
     pub release_notes: Option<String>,
+    pub download_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum UpdateDownloadStatus {
+    Idle,
+    Downloading { tag: String },
+    Completed { tag: String, path: PathBuf },
+    Failed { message: String },
+}
+
+#[derive(Clone)]
+pub struct UpdateDownload {
+    status: Arc<Mutex<UpdateDownloadStatus>>,
+}
+
+impl Default for UpdateDownload {
+    fn default() -> Self {
+        Self {
+            status: Arc::new(Mutex::new(UpdateDownloadStatus::Idle)),
+        }
+    }
+}
+
+impl UpdateDownload {
+    pub fn status(&self) -> UpdateDownloadStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn start(&self, tag: String, url: String) {
+        let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        match &*status {
+            UpdateDownloadStatus::Downloading { tag: current } if current == &tag => return,
+            UpdateDownloadStatus::Completed { tag: current, path } if current == &tag && path.exists() => {
+                return;
+            }
+            _ => {}
+        }
+
+        if let Some(path) = update_download_path(&tag)
+            && path.is_file()
+        {
+            *status = UpdateDownloadStatus::Completed {
+                tag,
+                path,
+            };
+            return;
+        }
+
+        *status = UpdateDownloadStatus::Downloading { tag: tag.clone() };
+        drop(status);
+
+        let status = Arc::clone(&self.status);
+        thread::spawn(move || {
+            let result = download_update(&tag, &url);
+            let mut status = status.lock().unwrap_or_else(|e| e.into_inner());
+            *status = match result {
+                Ok(path) => {
+                    info!("Downloaded update {tag} to {path:?}");
+                    UpdateDownloadStatus::Completed { tag, path }
+                }
+                Err(message) => {
+                    error!("Failed to download update {tag}: {message}");
+                    UpdateDownloadStatus::Failed { message }
+                }
+            };
+        });
+    }
+
+    pub fn start_from_release(&self, release: &NewRelease) {
+        if let Some(url) = &release.download_url {
+            self.start(release.tag.clone(), url.clone());
+        }
+    }
 }
 
 pub fn check_for_updates() -> LatestReleaseInfo {
@@ -42,16 +124,19 @@ fn check_for_updates_inner(force: bool) -> LatestReleaseInfo {
         force || should_check_for_release(previous_update_check_time, update_check_time);
 
     let mut check_failed = false;
-    let new_release_tag = if should_check_for_update {
-        match get_latest_release().map(|r| r.tag_name) {
-            Some(tag) => Some(tag),
+    let (new_release_tag, download_url) = if should_check_for_update {
+        match get_latest_release() {
+            Some(release) => {
+                let url = windows_exe_download_url(&release);
+                (Some(release.tag_name), url)
+            }
             None => {
                 check_failed = true;
-                None
+                (None, None)
             }
         }
     } else {
-        None
+        (None, None)
     };
 
     let current_tag = env!("CARGO_PKG_VERSION");
@@ -64,6 +149,7 @@ fn check_for_updates_inner(force: bool) -> LatestReleaseInfo {
                 Some(NewRelease {
                     tag: new_tag,
                     release_notes,
+                    download_url,
                 })
             } else {
                 None
@@ -147,6 +233,51 @@ fn get_release_notes(current_tag: &str, new_tag: &str) -> Option<String> {
 fn get_changelog() -> reqwest::Result<String> {
     let url = "https://raw.githubusercontent.com/CrusherD2/ssbh_editor/main/CHANGELOG.md";
     reqwest::blocking::get(url)?.text()
+}
+
+fn windows_exe_download_url(release: &Release) -> Option<String> {
+    release
+        .assets
+        .iter()
+        .find(|asset| asset.name.eq_ignore_ascii_case("ssbh_editor.exe"))
+        .map(|asset| asset.browser_download_url.to_string())
+}
+
+fn update_download_path(tag: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.to_path_buf();
+    Some(dir.join(format!("ssbh_editor_{tag}.exe")))
+}
+
+fn download_update(tag: &str, url: &str) -> Result<PathBuf, String> {
+    let path = update_download_path(tag).ok_or_else(|| {
+        "Couldn't determine where to save the update next to this program.".to_owned()
+    })?;
+
+    if path.is_file() {
+        return Ok(path);
+    }
+
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(concat!("ssbh_editor/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("Failed to create download client: {e}"))?;
+    let response = client
+        .get(url)
+        .send()
+        .map_err(|e| format!("Failed to download update: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Failed to download update: HTTP {}",
+            response.status()
+        ));
+    }
+
+    let bytes = response
+        .bytes()
+        .map_err(|e| format!("Failed to read update download: {e}"))?;
+    std::fs::write(&path, bytes).map_err(|e| format!("Failed to save update to {path:?}: {e}"))?;
+    Ok(path)
 }
 
 #[cfg(test)]

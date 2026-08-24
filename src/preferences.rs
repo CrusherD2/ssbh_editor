@@ -35,6 +35,7 @@ pub struct AppPreferences {
     pub graphics_backend: GraphicsBackend,
     pub scale_factor: f32,
     pub default_camera: CameraValues,
+    pub auto_download_updates: bool,
 }
 
 impl AppPreferences {
@@ -83,6 +84,7 @@ impl Default for AppPreferences {
             graphics_backend: GraphicsBackend::default(),
             scale_factor: 1.0,
             default_camera: CameraValues::default(),
+            auto_download_updates: false,
         }
     }
 }

@@ -78,6 +78,15 @@ fn edit_preferences(ui: &mut Ui, preferences: &mut AppPreferences) -> bool {
             "Automatically Hide Ink Meshes",
         )
         .changed();
+    changed |= ui
+        .checkbox(
+            &mut preferences.auto_download_updates,
+            "Automatically Download Updates",
+        )
+        .on_hover_text(
+            "When a new version is available, download it next to this program. Close SSBH Editor and run the new file to update.",
+        )
+        .changed();
     ui.horizontal(|ui| {
         ui.label("Graphics Backend").on_hover_text(
             "The preferred graphics backend. Requires an application restart to take effect.",

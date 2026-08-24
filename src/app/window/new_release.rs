@@ -1,15 +1,24 @@
 use egui::{Context, ScrollArea, Window};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
-use crate::{horizontal_separator_empty, update::LatestReleaseInfo};
+use crate::{
+    horizontal_separator_empty,
+    update::{LatestReleaseInfo, UpdateDownload, UpdateDownloadStatus},
+};
 
 pub fn new_release_window(
     ctx: &Context,
     release_info: &mut LatestReleaseInfo,
     cache: &mut CommonMarkCache,
+    download: &UpdateDownload,
 ) {
     // The show update flag will be permanently false once closed.
     if let Some(new_release) = &release_info.new_release {
+        let status = download.status();
+        if matches!(status, UpdateDownloadStatus::Downloading { .. }) {
+            ctx.request_repaint();
+        }
+
         Window::new("New Release Available")
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .resizable(false)
@@ -22,7 +31,47 @@ pub fn new_release_window(
                     new_release.tag,
                     env!("CARGO_PKG_VERSION")
                 ));
-                ui.label("Download the new version from here:");
+
+                ui.add_space(8.0);
+                match &status {
+                    UpdateDownloadStatus::Downloading { .. } => {
+                        ui.label("Downloading update...");
+                    }
+                    UpdateDownloadStatus::Completed { path, .. } => {
+                        ui.label("Update downloaded. Close SSBH Editor and run this file:");
+                        ui.monospace(path.display().to_string());
+                        ui.horizontal(|ui| {
+                            if ui.button("Open Folder").clicked()
+                                && let Some(folder) = path.parent()
+                                && let Err(e) = open::that(folder)
+                            {
+                                log::error!("Failed to open {folder:?}: {e}");
+                            }
+                        });
+                    }
+                    UpdateDownloadStatus::Failed { message } => {
+                        ui.label(message);
+                        if new_release.download_url.is_some() && ui.button("Try Again").clicked()
+                        {
+                            download.start_from_release(new_release);
+                        }
+                    }
+                    UpdateDownloadStatus::Idle => {
+                        ui.horizontal(|ui| {
+                            if new_release.download_url.is_some() {
+                                if ui.button("Download Update").clicked() {
+                                    download.start_from_release(new_release);
+                                }
+                            } else {
+                                ui.add_enabled(false, egui::Button::new("Download Update"))
+                                    .on_hover_text("No Windows download is attached to this release.");
+                            }
+                        });
+                    }
+                }
+
+                ui.add_space(4.0);
+                ui.label("You can also download the new version from here:");
                 let release_link = "https://github.com/CrusherD2/ssbh_editor/releases";
                 if ui.hyperlink(release_link).clicked()
                     && let Err(e) = open::that(release_link)
