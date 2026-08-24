@@ -13,12 +13,12 @@ use crate::{
         window::*,
     },
     capture::{
-        render_animation_to_gif, render_animation_to_image_sequence, render_screenshot,
-        save_screenshot_to_clipboard, GifRecordingState, GifRecordingTick,
+        GifRecordingState, GifRecordingTick, render_animation_to_gif,
+        render_animation_to_image_sequence, render_screenshot, save_screenshot_to_clipboard,
     },
     clipboard::{
-        TempCaptureStorage, CLIPBOARD_CAPTURE_HEIGHT, CLIPBOARD_CAPTURE_WIDTH,
-        GIF_CAPTURE_HEIGHT, GIF_CAPTURE_WIDTH,
+        CLIPBOARD_CAPTURE_HEIGHT, CLIPBOARD_CAPTURE_WIDTH, GIF_CAPTURE_HEIGHT, GIF_CAPTURE_WIDTH,
+        TempCaptureStorage, copy_image_to_clipboard, crop_color_image_to_rgba,
     },
     editors::{
         Editor,
@@ -36,8 +36,8 @@ use crate::{
     widgets::*,
 };
 use egui::{
-    Button, CentralPanel, CollapsingHeader, Context, Panel, Response, RichText, ScrollArea, Ui,
-    collapsing_header::CollapsingState,
+    Button, CentralPanel, CollapsingHeader, Context, Event, Panel, Response, RichText, ScrollArea,
+    Ui, ViewportCommand, collapsing_header::CollapsingState,
 };
 use egui_commonmark::CommonMarkCache;
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
@@ -138,6 +138,7 @@ pub struct SsbhApp {
     pub capture_notification: Option<CaptureNotification>,
     pub temp_capture_storage: TempCaptureStorage,
     pub screenshot_settings: ScreenshotSettings,
+    pub region_screenshot: RegionScreenshotState,
 
     pub material_presets: Vec<MatlEntryData>,
     pub default_presets: Vec<MatlEntryData>,
@@ -625,7 +626,10 @@ impl SsbhApp {
         // Disable tracking the mouse in this case to prevent unwanted camera rotations.
         // This mostly affects resizing the left and right side panels.
         let ui_contains_pointer = ui.ui_contains_pointer();
-        if !ui.egui_wants_keyboard_input() && !ui.egui_is_using_pointer() {
+        if !self.region_screenshot.active
+            && !ui.egui_wants_keyboard_input()
+            && !ui.egui_is_using_pointer()
+        {
             ui.input(|input| {
                 // Handle camera input here to get the viewport's actual size.
                 handle_input(&mut self.camera_state, input, height, ui_contains_pointer);
@@ -830,6 +834,56 @@ impl SsbhApp {
         }
     }
 
+    fn process_region_screenshot_events(&mut self, ctx: &Context) {
+        let mut captured = None;
+        ctx.input(|i| {
+            for event in &i.events {
+                if let Event::Screenshot {
+                    image, user_data, ..
+                } = event
+                    && let Some(rect) = user_data
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.downcast_ref::<egui::Rect>())
+                        .copied()
+                {
+                    captured = Some((image.clone(), rect));
+                }
+            }
+        });
+
+        let Some((image, rect)) = captured else {
+            return;
+        };
+
+        let pixels_per_point = ctx.pixels_per_point();
+        match crop_color_image_to_rgba(&image, rect, pixels_per_point) {
+            Some(cropped) => match copy_image_to_clipboard(&cropped) {
+                Ok(()) => {
+                    log::info!(
+                        "Region screenshot copied to clipboard ({}x{})",
+                        cropped.width(),
+                        cropped.height()
+                    );
+                    self.capture_notification = Some(CaptureNotification::new(
+                        ctx,
+                        "Region screenshot copied to clipboard",
+                    ));
+                }
+                Err(e) => {
+                    error!("{e}");
+                    self.capture_notification = Some(CaptureNotification::new(ctx, e));
+                }
+            },
+            None => {
+                self.capture_notification = Some(CaptureNotification::new(
+                    ctx,
+                    "Selected region was too small to capture",
+                ));
+            }
+        }
+    }
+
     fn process_capture_requests(
         &mut self,
         ctx: &Context,
@@ -852,8 +906,10 @@ impl SsbhApp {
                 file,
             ) {
                 Ok(()) => {
-                    self.capture_notification =
-                        Some(CaptureNotification::new(ctx, "Screenshot copied to clipboard"));
+                    self.capture_notification = Some(CaptureNotification::new(
+                        ctx,
+                        "Screenshot copied to clipboard",
+                    ));
                 }
                 Err(e) => {
                     error!("{e}");
@@ -1282,10 +1338,18 @@ impl SsbhApp {
                 &mut self.animation_state,
                 final_frame_index,
                 self.gif_recording.is_some(),
+                self.region_screenshot.active,
             ) {
                 match action {
                     AnimationBarAction::ScreenshotToClipboard => {
                         self.clipboard_screenshot_pending = true;
+                    }
+                    AnimationBarAction::RegionScreenshot => {
+                        if self.region_screenshot.active {
+                            self.region_screenshot.cancel();
+                        } else {
+                            self.region_screenshot.begin();
+                        }
                     }
                     AnimationBarAction::RecordGifToClipboard => {
                         self.clipboard_gif_pending = true;
@@ -1394,6 +1458,7 @@ impl eframe::App for SsbhApp {
     // TODO: split into view and update functions to simplify render updates (elm/mvu).
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let current_frame_start = std::time::Instant::now();
+        self.process_region_screenshot_events(ui.ctx());
 
         let binding = frame.wgpu_render_state();
         let wgpu_state = binding.as_ref().unwrap();
@@ -1455,7 +1520,9 @@ impl eframe::App for SsbhApp {
         }
 
         ui.input_mut(|input| {
-            if input.consume_key(egui::Modifiers::NONE, egui::Key::Space) {
+            if !self.region_screenshot.active
+                && input.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+            {
                 // Play or pause animation playback globally.
                 self.animation_state.is_playing = !self.animation_state.is_playing;
             }
@@ -1520,6 +1587,12 @@ impl eframe::App for SsbhApp {
             // Show and handle the central 3D viewport.
             self.central_panel(ui, render_state, device, queue, wgpu_state);
         });
+
+        if let Some(rect) = region_screenshot_overlay(ui.ctx(), &mut self.region_screenshot) {
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::Screenshot(egui::UserData::new(rect)));
+            ui.ctx().request_repaint();
+        }
     }
 
     fn on_exit(&mut self) {

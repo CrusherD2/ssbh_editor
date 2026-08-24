@@ -143,7 +143,6 @@ pub fn menu_bar(app: &mut SsbhApp, ui: &mut Ui) {
 
             if ui.button("Save Screenshot...").clicked()
                 && let Some(file) = FileDialog::new()
-
                     .add_filter("Image", &["png", "jpg", "tif", "bmp"])
                     .save_file()
             {

@@ -3,16 +3,12 @@ use crate::{
     app::SsbhApp,
     clipboard::{copy_gif_to_clipboard, copy_image_file_to_clipboard},
 };
-use std::{
-    fs::File,
-    io::BufWriter,
-    path::PathBuf,
-};
+use std::{fs::File, io::BufWriter, path::PathBuf};
 
 use futures::executor::block_on;
 use image::{
-    codecs::gif::{GifEncoder, Repeat},
     Delay,
+    codecs::gif::{GifEncoder, Repeat},
 };
 use log::{error, info};
 
@@ -329,11 +325,7 @@ impl GifRecordingState {
         self.copy_to_clipboard
     }
 
-    pub fn finish(
-        self,
-        app: &mut SsbhApp,
-        render_state: &mut RenderState,
-    ) -> Result<(), String> {
+    pub fn finish(self, app: &mut SsbhApp, render_state: &mut RenderState) -> Result<(), String> {
         app.animation_state.current_frame = self.saved_frame;
         app.animation_state.is_playing = self.saved_is_playing;
         app.animation_state.should_update_animations = true;
@@ -350,11 +342,7 @@ impl GifRecordingState {
         Ok(())
     }
 
-    pub fn cancel(
-        self,
-        app: &mut SsbhApp,
-        render_state: &mut RenderState,
-    ) {
+    pub fn cancel(self, app: &mut SsbhApp, render_state: &mut RenderState) {
         app.animation_state.current_frame = self.saved_frame;
         app.animation_state.is_playing = self.saved_is_playing;
         app.animation_state.should_update_animations = true;

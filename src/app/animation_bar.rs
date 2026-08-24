@@ -1,10 +1,11 @@
-use egui::{Button, DragValue, Ui};
+use egui::{Button, DragValue, Pos2, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::AnimationState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnimationBarAction {
     ScreenshotToClipboard,
+    RegionScreenshot,
     RecordGifToClipboard,
 }
 
@@ -13,6 +14,7 @@ pub fn display_animation_bar(
     animation_state: &mut AnimationState,
     final_frame_index: f32,
     is_recording_gif: bool,
+    is_selecting_region: bool,
 ) -> Option<AnimationBarAction> {
     let mut action = None;
 
@@ -25,6 +27,15 @@ pub fn display_animation_bar(
                 .clicked()
             {
                 action = Some(AnimationBarAction::ScreenshotToClipboard);
+            }
+
+            if region_select_icon_button(ui, is_selecting_region)
+                .on_hover_text(
+                    "Select a region of the window to screenshot, like the Windows snipping tool.",
+                )
+                .clicked()
+            {
+                action = Some(AnimationBarAction::RegionScreenshot);
             }
 
             if ui
@@ -151,3 +162,48 @@ pub fn display_animation_bar(
 
     action
 }
+
+fn region_select_icon_button(ui: &mut Ui, selected: bool) -> egui::Response {
+    let height = ui.spacing().interact_size.y;
+    let size = Vec2::new(height + 6.0, height);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let visuals = ui.style().interact_selectable(&response, selected);
+
+    ui.painter().rect(
+        rect,
+        visuals.corner_radius,
+        visuals.weak_bg_fill,
+        visuals.bg_stroke,
+        StrokeKind::Inside,
+    );
+
+    let icon = rect.shrink2(Vec2::new(6.0, 5.0));
+    let stroke = Stroke::new(1.5, visuals.fg_stroke.color);
+    let arm = 4.5;
+    let painter = ui.painter();
+    draw_corner(painter, icon.left_top(), Vec2::new(arm, 0.0), Vec2::new(0.0, arm), stroke);
+    draw_corner(painter, icon.right_top(), Vec2::new(-arm, 0.0), Vec2::new(0.0, arm), stroke);
+    draw_corner(
+        painter,
+        icon.left_bottom(),
+        Vec2::new(arm, 0.0),
+        Vec2::new(0.0, -arm),
+        stroke,
+    );
+    draw_corner(
+        painter,
+        icon.right_bottom(),
+        Vec2::new(-arm, 0.0),
+        Vec2::new(0.0, -arm),
+        stroke,
+    );
+
+    response
+}
+
+fn draw_corner(painter: &egui::Painter, origin: Pos2, along_x: Vec2, along_y: Vec2, stroke: Stroke) {
+    painter.line_segment([origin, origin + along_x], stroke);
+    painter.line_segment([origin, origin + along_y], stroke);
+}
+
+

@@ -32,7 +32,11 @@ pub fn move_tool_window(
                 }
 
                 ui.label("Spacing");
-                ui.add(DragValue::new(spacing).speed(0.5).range(0.0..=f32::INFINITY));
+                ui.add(
+                    DragValue::new(spacing)
+                        .speed(0.5)
+                        .range(0.0..=f32::INFINITY),
+                );
 
                 if ui.button("Reset All").clicked() {
                     for model in models.iter_mut() {

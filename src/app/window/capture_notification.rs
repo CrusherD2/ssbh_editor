@@ -45,7 +45,9 @@ pub fn gif_recording_window(ctx: &Context, frames_completed: u32, total_frames: 
         .movable(false)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            ui.label(format!("Rendering frame {frames_completed} of {total_frames}"));
+            ui.label(format!(
+                "Rendering frame {frames_completed} of {total_frames}"
+            ));
             ui.add(ProgressBar::new(progress).show_percentage());
             ui.label("Please wait...");
         });

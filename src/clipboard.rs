@@ -1,3 +1,4 @@
+use egui::{ColorImage, Rect};
 use image::RgbaImage;
 use log::{error, info};
 use std::{
@@ -46,9 +47,41 @@ impl Default for TempCaptureStorage {
 impl Drop for TempCaptureStorage {
     fn drop(&mut self) {
         if let Err(e) = std::fs::remove_dir_all(&self.dir) {
-            error!("Failed to remove temporary capture directory at {:?}: {e}", self.dir);
+            error!(
+                "Failed to remove temporary capture directory at {:?}: {e}",
+                self.dir
+            );
         }
     }
+}
+
+pub fn crop_color_image_to_rgba(
+    image: &ColorImage,
+    region: Rect,
+    pixels_per_point: f32,
+) -> Option<RgbaImage> {
+    let img_w = image.width();
+    let img_h = image.height();
+    let min_x = (region.min.x * pixels_per_point).floor().max(0.0) as usize;
+    let min_y = (region.min.y * pixels_per_point).floor().max(0.0) as usize;
+    let max_x = (region.max.x * pixels_per_point)
+        .ceil()
+        .clamp(0.0, img_w as f32) as usize;
+    let max_y = (region.max.y * pixels_per_point)
+        .ceil()
+        .clamp(0.0, img_h as f32) as usize;
+    if max_x <= min_x || max_y <= min_y || min_x >= img_w || min_y >= img_h {
+        return None;
+    }
+    let max_x = max_x.min(img_w);
+    let max_y = max_y.min(img_h);
+
+    let cropped = image.region_by_pixels([min_x, min_y], [max_x - min_x, max_y - min_y]);
+    let mut bytes = Vec::with_capacity(cropped.pixels.len() * 4);
+    for pixel in &cropped.pixels {
+        bytes.extend_from_slice(&pixel.to_srgba_unmultiplied());
+    }
+    RgbaImage::from_raw(cropped.width() as u32, cropped.height() as u32, bytes)
 }
 
 pub fn copy_image_to_clipboard(image: &RgbaImage) -> Result<(), String> {
@@ -79,8 +112,8 @@ pub fn copy_gif_file_to_clipboard(path: &Path) -> Result<(), String> {
         let path_string = clipboard_file_path(path);
         // Keep the clipboard open for the write. Dropping the guard first
         // causes OSError(1418): Thread does not have a clipboard open.
-        let _clip = Clipboard::new_attempts(10)
-            .map_err(|e| format!("failed to open clipboard: {e}"))?;
+        let _clip =
+            Clipboard::new_attempts(10).map_err(|e| format!("failed to open clipboard: {e}"))?;
         FileList
             .write_clipboard(&[path_string])
             .map_err(|e| format!("failed to copy GIF to clipboard: {e}"))?;

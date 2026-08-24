@@ -13,17 +13,17 @@ use egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use log::error;
 use nutexb_wgpu::TextureRenderer;
 use ssbh_editor::{
-    AnimationState, CameraState, RenderState, SwingState,
     app::{RenderAction, SsbhApp, UiState},
-    checkerboard_texture, default_fonts, default_text_styles,
+    checkerboard_texture,
     clipboard::TempCaptureStorage,
+    default_fonts, default_text_styles,
     material::load_material_presets,
-    path::{PROJECT_DIR, presets_file},
+    path::{presets_file, PROJECT_DIR},
     preferences::{AppPreferences, GraphicsBackend},
     presets::default_presets,
-    thumbnail::{Thumbnail, generate_default_thumbnails},
-    update::{LatestReleaseInfo, check_for_updates},
-    update_color_theme, widgets_dark,
+    thumbnail::{generate_default_thumbnails, Thumbnail},
+    update::{check_for_updates, LatestReleaseInfo},
+    update_color_theme, widgets_dark, AnimationState, CameraState, RenderState, SwingState,
 };
 use ssbh_wgpu::{BoneNameRenderer, SsbhRenderer};
 
@@ -244,6 +244,7 @@ fn create_app(
         capture_notification: None,
         temp_capture_storage: TempCaptureStorage::new(),
         screenshot_settings: Default::default(),
+        region_screenshot: Default::default(),
         markdown_cache: CommonMarkCache::default(),
         previous_viewport_width: 512.0,
         previous_viewport_height: 512.0,

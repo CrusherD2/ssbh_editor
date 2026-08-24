@@ -228,10 +228,8 @@ fn anim_combo_box(
         );
 
         let icon_size = egui::Vec2::splat(ui.spacing().icon_width);
-        let icon_rect = egui::Align2::RIGHT_CENTER.align_size_within_rect(
-            icon_size,
-            button_rect.shrink2(ui.spacing().button_padding),
-        );
+        let icon_rect = egui::Align2::RIGHT_CENTER
+            .align_size_within_rect(icon_size, button_rect.shrink2(ui.spacing().button_padding));
         let icon_rect = egui::Rect::from_center_size(
             icon_rect.center(),
             egui::vec2(icon_rect.width() * 0.7, icon_rect.height() * 0.45),
