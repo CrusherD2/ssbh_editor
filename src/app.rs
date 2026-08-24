@@ -32,7 +32,7 @@ use crate::{
     path::{folder_display_name, folder_editor_title, last_update_check_file},
     preferences::AppPreferences,
     thumbnail::generate_model_thumbnails,
-    update::LatestReleaseInfo,
+    update::{LatestReleaseInfo, UpdateDownload},
     update_color_theme,
     widgets::*,
 };
@@ -140,6 +140,7 @@ pub struct SsbhApp {
     pub temp_capture_storage: TempCaptureStorage,
     pub screenshot_settings: ScreenshotSettings,
     pub region_screenshot: RegionScreenshotState,
+    pub update_download: UpdateDownload,
 
     pub material_presets: Vec<MatlEntryData>,
     pub default_presets: Vec<MatlEntryData>,
@@ -628,14 +629,16 @@ impl SsbhApp {
         // Disable tracking the mouse in this case to prevent unwanted camera rotations.
         // This mostly affects resizing the left and right side panels.
         let ui_contains_pointer = ui.ui_contains_pointer();
+        self.camera_state.user_moved_camera = false;
         if !self.region_screenshot.active
             && !ui.egui_wants_keyboard_input()
             && !ui.egui_is_using_pointer()
         {
-            ui.input(|input| {
+            let moved = ui.input(|input| {
                 // Handle camera input here to get the viewport's actual size.
-                handle_input(&mut self.camera_state, input, height, ui_contains_pointer);
+                handle_input(&mut self.camera_state, input, height, ui_contains_pointer)
             });
+            self.camera_state.user_moved_camera = moved;
         }
 
         if width > 0.0 && height > 0.0 {
@@ -805,7 +808,17 @@ impl SsbhApp {
 
         // Don't reopen the window once closed.
         if self.release_info.should_show_update {
-            new_release_window(ctx, &mut self.release_info, &mut self.markdown_cache);
+            if self.preferences.auto_download_updates
+                && let Some(release) = &self.release_info.new_release
+            {
+                self.update_download.start_from_release(release);
+            }
+            new_release_window(
+                ctx,
+                &mut self.release_info,
+                &mut self.markdown_cache,
+                &self.update_download,
+            );
         }
         update_status_window(ctx, &mut self.ui_state.update_status_message);
 
@@ -1629,7 +1642,9 @@ fn handle_input(
     input: &egui::InputState,
     viewport_height: f32,
     ui_contains_pointer: bool,
-) {
+) -> bool {
+    let mut moved = false;
+
     // Left/right mouse drag should start in the viewport but can end anywhere.
     // This allows more screen space for dragging even with a small viewport.
     if ui_contains_pointer {
@@ -1652,8 +1667,11 @@ fn handle_input(
         // Left click rotation.
         // Swap XY so that dragging left right rotates left right.
         let delta = input.pointer.delta();
-        camera.values.rotation_radians.x += delta.y * 0.01;
-        camera.values.rotation_radians.y += delta.x * 0.01;
+        if delta != egui::Vec2::ZERO {
+            camera.values.rotation_radians.x += delta.y * 0.01;
+            camera.values.rotation_radians.y += delta.x * 0.01;
+            moved = true;
+        }
     }
 
     if camera.is_mouse_secondary_drag {
@@ -1665,31 +1683,43 @@ fn handle_input(
 
         // Negate y so that dragging up "drags" the model up.
         let delta = input.pointer.delta();
-        camera.values.translation.x += delta.x * fac;
-        camera.values.translation.y -= delta.y * fac;
+        if delta != egui::Vec2::ZERO {
+            camera.values.translation.x += delta.x * fac;
+            camera.values.translation.y -= delta.y * fac;
+            moved = true;
+        }
     }
 
     // Don't zoom when using the UI.
     if ui_contains_pointer {
         // Scale zoom speed with distance to make it easier to zoom out large scenes.
         let delta_z = input.smooth_scroll_delta.y * camera.values.translation.z.abs() * 0.002;
-        // Clamp to prevent the user from zooming through the origin.
-        camera.values.translation.z = (camera.values.translation.z + delta_z).min(-1.0);
+        if delta_z != 0.0 {
+            // Clamp to prevent the user from zooming through the origin.
+            camera.values.translation.z = (camera.values.translation.z + delta_z).min(-1.0);
+            moved = true;
+        }
     }
 
     // Keyboard panning.
     if input.key_down(egui::Key::ArrowLeft) {
         camera.values.translation.x += 0.25;
+        moved = true;
     }
     if input.key_down(egui::Key::ArrowRight) {
         camera.values.translation.x -= 0.25;
+        moved = true;
     }
     if input.key_down(egui::Key::ArrowUp) {
         camera.values.translation.y -= 0.25;
+        moved = true;
     }
     if input.key_down(egui::Key::ArrowDown) {
         camera.values.translation.y += 0.25;
+        moved = true;
     }
+
+    moved
 }
 
 struct ViewportCallback {

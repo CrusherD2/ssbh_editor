@@ -53,6 +53,13 @@ impl SsbhApp {
             scale_factor,
         );
 
+        // Keep a loaded camera anim applied even when playback is paused.
+        // Hovering the viewport causes a repaint that would otherwise replace
+        // the animated camera with the default viewport camera.
+        if render_state.camera_anim.is_some() && !self.camera_state.user_moved_camera {
+            self.animate_viewport_camera(render_state, queue, width, height, scale_factor);
+        }
+
         if self.should_validate_models {
             // Folders can be validated independently from one another.
             for model in &mut self.models {
@@ -87,7 +94,6 @@ impl SsbhApp {
                 .renderer
                 .update_current_frame(queue, self.animation_state.current_frame);
             render_state.animate_lighting(queue, self.animation_state.current_frame);
-            self.animate_viewport_camera(render_state, queue, width, height, scale_factor);
             self.animate_models(queue, render_state);
             self.animation_state.should_update_animations = false;
         }
@@ -136,7 +142,6 @@ impl SsbhApp {
         width: f32,
         height: f32,
     ) {
-        self.animate_viewport_camera(render_state, queue, width, height, 1.0);
         update_camera(
             queue,
             &mut render_state.renderer,
@@ -145,6 +150,7 @@ impl SsbhApp {
             height,
             1.0,
         );
+        self.animate_viewport_camera(render_state, queue, width, height, 1.0);
         self.animate_models(queue, render_state);
     }
 

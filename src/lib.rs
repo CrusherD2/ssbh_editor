@@ -77,6 +77,7 @@ pub struct CameraState {
 
     pub is_mouse_primary_drag: bool,
     pub is_mouse_secondary_drag: bool,
+    pub user_moved_camera: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -97,6 +98,7 @@ impl Default for CameraState {
             mvp_matrix: glam::Mat4::IDENTITY,
             is_mouse_primary_drag: false,
             is_mouse_secondary_drag: false,
+            user_moved_camera: false,
         }
     }
 }
