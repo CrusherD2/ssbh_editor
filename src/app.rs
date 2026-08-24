@@ -194,6 +194,7 @@ pub struct UiState {
     pub device_info_window_open: bool,
     pub screenshot_settings_open: bool,
     pub move_tool_open: bool,
+    pub update_status_message: Option<String>,
 
     // TODO: Is there a better way to track this?
     // Clicking an item in the file list sets the selected index.
@@ -800,6 +801,7 @@ impl SsbhApp {
         if self.release_info.should_show_update {
             new_release_window(ctx, &mut self.release_info, &mut self.markdown_cache);
         }
+        update_status_window(ctx, &mut self.ui_state.update_status_message);
 
         screenshot_settings_window(
             ctx,

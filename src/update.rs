@@ -8,6 +8,7 @@ pub struct LatestReleaseInfo {
     pub new_release: Option<NewRelease>,
     // TODO: Move to UI state.
     pub should_show_update: bool,
+    pub check_failed: bool,
 }
 
 pub struct NewRelease {
@@ -16,6 +17,15 @@ pub struct NewRelease {
 }
 
 pub fn check_for_updates() -> LatestReleaseInfo {
+    check_for_updates_inner(false)
+}
+
+/// Always query GitHub, ignoring the once-per-day cache.
+pub fn check_for_updates_now() -> LatestReleaseInfo {
+    check_for_updates_inner(true)
+}
+
+fn check_for_updates_inner(force: bool) -> LatestReleaseInfo {
     let last_update_check_file = last_update_check_file();
 
     let previous_update_check_time: Option<DateTime<Utc>> =
@@ -26,12 +36,20 @@ pub fn check_for_updates() -> LatestReleaseInfo {
 
     let update_check_time = Utc::now();
 
-    // Only check for updates at most once per day.
+    // Only check for updates at most once per day unless this is a manual check.
     let start = std::time::Instant::now();
     let should_check_for_update =
-        should_check_for_release(previous_update_check_time, update_check_time);
+        force || should_check_for_release(previous_update_check_time, update_check_time);
+
+    let mut check_failed = false;
     let new_release_tag = if should_check_for_update {
-        get_latest_release().map(|r| r.tag_name)
+        match get_latest_release().map(|r| r.tag_name) {
+            Some(tag) => Some(tag),
+            None => {
+                check_failed = true;
+                None
+            }
+        }
     } else {
         None
     };
@@ -62,6 +80,7 @@ pub fn check_for_updates() -> LatestReleaseInfo {
         update_check_time,
         new_release,
         should_show_update,
+        check_failed,
     }
 }
 

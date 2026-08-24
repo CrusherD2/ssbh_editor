@@ -39,3 +39,28 @@ pub fn new_release_window(
             });
     }
 }
+
+pub fn update_status_window(ctx: &Context, message: &mut Option<String>) {
+    let Some(text) = message.clone() else {
+        return;
+    };
+
+    let mut open = true;
+    let mut close = false;
+    Window::new("Check for Updates")
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .resizable(false)
+        .collapsible(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.label(text);
+            ui.add_space(8.0);
+            if ui.button("OK").clicked() {
+                close = true;
+            }
+        });
+
+    if !open || close {
+        *message = None;
+    }
+}

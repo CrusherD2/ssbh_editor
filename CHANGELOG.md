@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## 0.11.3 - 2026-08-23
 ### Added
 * Added a Whole frames checkbox next to Loop. When enabled, animation playback advances one whole frame at a time instead of interpolating between frames.
+* Added Check for Updates to the Help menu to check for a new release at any time.
 
 ### Fixed
 * Fixed the animation slot dropdown so collapsing and reopening a folder grows the list again instead of staying short.

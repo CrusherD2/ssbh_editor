@@ -213,6 +213,28 @@ pub fn menu_bar(app: &mut SsbhApp, ui: &mut Ui) {
         });
 
         ui.menu_button("Help", |ui| {
+            if ui.button("Check for Updates").clicked() {
+                let info = crate::update::check_for_updates_now();
+                if info.should_show_update {
+                    app.release_info = info;
+                    app.ui_state.update_status_message = None;
+                } else if info.check_failed {
+                    app.release_info.update_check_time = info.update_check_time;
+                    app.release_info.check_failed = true;
+                    app.ui_state.update_status_message = Some(
+                        "Couldn't check for updates. Check your internet connection and try again."
+                            .to_owned(),
+                    );
+                } else {
+                    app.release_info = info;
+                    app.ui_state.update_status_message = Some(format!(
+                        "You're using the latest version ({}).",
+                        env!("CARGO_PKG_VERSION")
+                    ));
+                }
+            }
+
+            ui.separator();
             if ui.button(format!("{GITHUB} Wiki")).clicked() {
                 let link = "https://github.com/ScanMountGoat/ssbh_editor/wiki";
                 if let Err(e) = open::that(link) {
