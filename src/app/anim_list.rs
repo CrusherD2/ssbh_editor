@@ -48,6 +48,7 @@ pub fn anim_list(app: &mut SsbhApp, ui: &mut Ui) {
                                 model_index,
                                 slot,
                                 &mut slot_to_remove,
+                                &mut app.animation_state.current_frame,
                             );
                         }
 
@@ -93,6 +94,7 @@ fn show_anim_slot(
     model_index: usize,
     slot: usize,
     slot_to_remove: &mut Option<usize>,
+    current_frame: &mut f32,
 ) -> bool {
     let mut update_animations = false;
 
@@ -119,7 +121,14 @@ fn show_anim_slot(
                     update_animations = true;
                 }
 
-                if anim_combo_box(ui, available_folders, id.with("anim"), name, anim_slot) {
+                if anim_combo_box(
+                    ui,
+                    available_folders,
+                    id.with("anim"),
+                    name,
+                    anim_slot,
+                    current_frame,
+                ) {
                     // Reflect selecting a new animation in the viewport.
                     update_animations = true;
                 }
@@ -175,6 +184,7 @@ fn anim_combo_box(
     id: egui::Id,
     name: &str,
     anim_slot: &mut AnimationSlot,
+    current_frame: &mut f32,
 ) -> bool {
     // TODO: Union the responses instead?
     // TODO: How to cleanly implement change tracking for complex editors?
@@ -191,7 +201,6 @@ fn anim_combo_box(
         }
     }
 
-    // TODO: Reset animations?
     let response = egui::ComboBox::from_id_salt(id)
         .width(200.0)
         .selected_text(name)
@@ -268,6 +277,7 @@ fn anim_combo_box(
 
                 if new_index != current_idx {
                     anim_slot.animation = Some(all_animations[new_index]);
+                    *current_frame = 0.0;
                     changed = true;
                 }
             } else if !all_animations.is_empty() {
@@ -278,6 +288,7 @@ fn anim_combo_box(
                     0 // Scroll down - go to first
                 };
                 anim_slot.animation = Some(all_animations[new_index]);
+                *current_frame = 0.0;
                 changed = true;
             }
         }
