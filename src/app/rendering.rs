@@ -37,7 +37,7 @@ impl SsbhApp {
             .iter_mut()
             .zip(self.models.iter())
         {
-            let transform = glam::Mat4::from_translation(model.model_translation);
+            let transform = model.viewport_transform();
             if render_model.model_transform() != transform {
                 render_model.set_model_transform(queue, transform);
             }

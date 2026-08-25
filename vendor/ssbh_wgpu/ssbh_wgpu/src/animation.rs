@@ -27,6 +27,61 @@ pub struct AnimatedBone<'a> {
 }
 
 impl<'a> AnimatedBone<'a> {
+    pub fn name(&self) -> &str {
+        &self.bone.name
+    }
+
+    pub fn parent_index(&self) -> Option<usize> {
+        self.bone.parent_index
+    }
+
+    pub fn rest_trs(&self) -> (glam::Vec3, glam::Quat, glam::Vec3) {
+        let (scale, rotation, translation) =
+            glam::Mat4::from_cols_array_2d(&self.bone.transform).to_scale_rotation_translation();
+        (translation, rotation, scale)
+    }
+
+    /// Local translation/rotation/scale after animation tracks and override flags.
+    pub fn current_trs(&self) -> (glam::Vec3, glam::Quat, glam::Vec3) {
+        let rest = self.rest_trs();
+        let Some(t) = self.anim_transform else {
+            return rest;
+        };
+        (
+            if self.flags.override_translation {
+                rest.0
+            } else {
+                t.translation
+            },
+            if self.flags.override_rotation {
+                rest.1
+            } else {
+                t.rotation
+            },
+            if self.flags.override_scale {
+                rest.2
+            } else {
+                t.scale
+            },
+        )
+    }
+
+    pub fn set_current_trs(
+        &mut self,
+        translation: glam::Vec3,
+        rotation: glam::Quat,
+        scale: glam::Vec3,
+    ) {
+        self.anim_transform = Some(AnimTransform {
+            translation,
+            rotation,
+            scale,
+        });
+        self.flags.override_translation = false;
+        self.flags.override_rotation = false;
+        self.flags.override_scale = false;
+    }
+
     fn animated_transform(&self, scale_compensation: glam::Vec3) -> glam::Mat4 {
         self.anim_transform
             .as_ref()
@@ -209,6 +264,22 @@ pub fn animate_skel_looped<'a>(
     current_frame: f32,
     should_loop: bool,
 ) {
+    animate_skel_looped_with_edit(result, skel, anims, hlpb, current_frame, should_loop, |_| {
+        Vec::new()
+    });
+}
+
+/// Like [animate_skel_looped], but `edit` can remap sampled local transforms
+/// before the hierarchy is evaluated (used for Smash `flip.prc` bone pairs).
+pub fn animate_skel_looped_with_edit<'a>(
+    result: &mut AnimationTransforms,
+    skel: &SkelData,
+    anims: impl Iterator<Item = &'a AnimData>,
+    hlpb: Option<&HlpbData>,
+    current_frame: f32,
+    should_loop: bool,
+    edit: impl FnOnce(&mut [(usize, AnimatedBone)]) -> Vec<String>,
+) {
     // TODO: Avoid allocating here?
     // TODO: Just take the bones or groups directly?
     let mut bones: Vec<_> = skel
@@ -238,7 +309,9 @@ pub fn animate_skel_looped<'a>(
         );
     }
 
-    animate_skel_inner(result, &mut bones, &skel.bones, hlpb);
+    let skip_hlpb = edit(&mut bones);
+
+    animate_skel_inner_skip(result, &mut bones, &skel.bones, hlpb, &skip_hlpb);
 }
 
 pub fn animate_skel_inner(
@@ -246,6 +319,16 @@ pub fn animate_skel_inner(
     bones: &mut [(usize, AnimatedBone)],
     skel_bones: &[BoneData],
     hlpb: Option<&HlpbData>,
+) {
+    animate_skel_inner_skip(result, bones, skel_bones, hlpb, &[]);
+}
+
+fn animate_skel_inner_skip(
+    result: &mut AnimationTransforms,
+    bones: &mut [(usize, AnimatedBone)],
+    skel_bones: &[BoneData],
+    hlpb: Option<&HlpbData>,
+    skip_hlpb: &[String],
 ) {
     let evaluation_order = evaluation_order(bones);
 
@@ -281,7 +364,12 @@ pub fn animate_skel_inner(
         let (parent_world, mut current) = calculate_world_transform(bones, &bone.1, result);
 
         if let Some(hlpb) = hlpb {
-            apply_constraints(&mut current, hlpb, bone, result, skel_bones);
+            let skip = skip_hlpb.iter().any(|name| {
+                name.eq_ignore_ascii_case(bone.1.name())
+            });
+            if !skip {
+                apply_constraints(&mut current, hlpb, bone, result, skel_bones);
+            }
         }
 
         result.world_transforms[bone.0] = parent_world * current;

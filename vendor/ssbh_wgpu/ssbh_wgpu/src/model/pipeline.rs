@@ -1,4 +1,5 @@
 use ssbh_data::matl_data::{BlendFactor, BlendStateData, MatlEntryData};
+use std::collections::HashMap;
 
 use crate::renderer::{MSAA_SAMPLE_COUNT, RGBA_COLOR_FORMAT};
 
@@ -29,6 +30,9 @@ pub struct PipelineKey {
     polygon_mode: wgpu::PolygonMode,
     alpha_to_coverage_enabled: bool,
     surface_format: wgpu::TextureFormat,
+    /// Negative-scale model transforms (e.g. Smash left-facing X-mirror) reverse
+    /// triangle winding, so these pipelines use clockwise front faces.
+    invert_winding: bool,
 }
 
 impl PipelineKey {
@@ -59,6 +63,7 @@ impl PipelineKey {
                 .map(|b| b.alpha_sample_to_coverage)
                 .unwrap_or(false),
             surface_format,
+            invert_winding: false,
         }
     }
 
@@ -69,6 +74,28 @@ impl PipelineKey {
             material,
             self.surface_format,
         )
+    }
+
+    pub fn with_inverted_winding(self, invert_winding: bool) -> Self {
+        Self {
+            invert_winding,
+            ..self
+        }
+    }
+}
+
+/// Insert the usual CCW pipeline and the CW variant used for mirrored models.
+pub fn insert_pipeline_pair(
+    pipelines: &mut HashMap<PipelineKey, wgpu::RenderPipeline>,
+    device: &wgpu::Device,
+    pipeline_data: &PipelineData,
+    key: PipelineKey,
+) {
+    for invert in [false, true] {
+        let key = key.with_inverted_winding(invert);
+        pipelines
+            .entry(key)
+            .or_insert_with(|| pipeline(device, pipeline_data, &key));
     }
 }
 
@@ -102,7 +129,11 @@ pub fn pipeline(
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
             strip_index_format: None,
-            front_face: wgpu::FrontFace::Ccw,
+            front_face: if pipeline_key.invert_winding {
+                wgpu::FrontFace::Cw
+            } else {
+                wgpu::FrontFace::Ccw
+            },
             cull_mode: pipeline_key.cull_mode,
             // Setting this to anything other than Fill requires Features::NON_FILL_POLYGON_MODE
             polygon_mode: wgpu::PolygonMode::Fill, // TODO: set by rasterizer state

@@ -1,4 +1,4 @@
-use super::pipeline::{pipeline, PipelineKey};
+use super::pipeline::{insert_pipeline_pair, PipelineKey};
 use crate::{
     animation::AnimationTransforms,
     bone_rendering::*,
@@ -168,6 +168,7 @@ impl<'a> RenderMeshSharedData<'a> {
             skeleton_model_transform_buffer,
             per_model_light_set_index,
             model_transform: glam::Mat4::IDENTITY,
+            invert_winding: false,
             bone_names,
         }
     }
@@ -229,6 +230,7 @@ impl<'a> RenderMeshSharedData<'a> {
 
         BoneRenderData {
             joint_world_transforms,
+            bone_colors,
             bone_data,
             joint_data,
             bone_bind_groups,
@@ -466,9 +468,12 @@ impl<'a> RenderMeshSharedData<'a> {
             RGBA_COLOR_FORMAT,
         );
 
-        pipelines
-            .entry(pipeline_key)
-            .or_insert_with(|| pipeline(device, &self.shared_data.pipeline_data, &pipeline_key));
+        insert_pipeline_pair(
+            pipelines,
+            device,
+            &self.shared_data.pipeline_data,
+            pipeline_key,
+        );
 
         let vertex_count = mesh_object.vertex_count()?;
 

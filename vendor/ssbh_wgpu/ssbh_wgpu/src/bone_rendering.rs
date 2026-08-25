@@ -147,7 +147,7 @@ pub fn bone_colors_buffer(
     device.create_buffer_from_data(
         "Bone Colors Buffer",
         &bone_colors(skel, hlpb),
-        wgpu::BufferUsages::UNIFORM,
+        wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     )
 }
 

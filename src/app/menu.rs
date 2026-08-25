@@ -5,7 +5,7 @@ use crate::{
     app::shortcut::{ADD_FOLDER, OPEN_FOLDER, RELOAD_SHORTCUT, format_shortcut},
 };
 
-use super::{RenderAction, RenderModelAction, SsbhApp};
+use super::{RenderAction, RenderModelAction, SsbhApp, window::arrange_side_by_side};
 use egui::{Button, TextWrapMode, Ui, special_emojis::GITHUB};
 use rfd::FileDialog;
 
@@ -129,11 +129,31 @@ pub fn menu_bar(app: &mut SsbhApp, ui: &mut Ui) {
             ui.separator();
 
             if ui
-                .button("Move Models...")
-                .on_hover_text("Offset models in the viewport for side-by-side comparisons.")
+                .button("Select Model")
+                .on_hover_text(
+                    "Click a model in the viewport to move, rotate, or scale it like in Blender. \
+                     This only affects rendering.",
+                )
                 .clicked()
             {
-                app.ui_state.move_tool_open = true;
+                app.ui_state.move_tool.begin_selecting();
+            }
+            if ui
+                .button("Arrange Side by Side")
+                .on_hover_text("Spread all loaded models evenly along the X axis.")
+                .clicked()
+            {
+                arrange_side_by_side(&mut app.models, app.ui_state.move_tool.spacing);
+            }
+            if ui
+                .button("Reset All Model Offsets")
+                .on_hover_text("Clear every model's viewport move, rotate, and scale.")
+                .clicked()
+            {
+                for model in &mut app.models {
+                    model.reset_viewport_transform();
+                }
+                app.ui_state.move_tool.exit_edit();
             }
             ui.separator();
 

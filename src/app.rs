@@ -196,7 +196,6 @@ pub struct UiState {
     pub preferences_window_open: bool,
     pub device_info_window_open: bool,
     pub screenshot_settings_open: bool,
-    pub move_tool_open: bool,
     pub update_status_message: Option<String>,
 
     // TODO: Is there a better way to track this?
@@ -249,16 +248,6 @@ pub struct NutexbEditorState {
     pub renaming: Option<(usize, usize)>,
     pub rename_text: String,
     pub commit_rename: bool,
-}
-
-pub struct MoveToolState {
-    pub spacing: f32,
-}
-
-impl Default for MoveToolState {
-    fn default() -> Self {
-        Self { spacing: 25.0 }
-    }
 }
 
 #[derive(Default)]
@@ -492,6 +481,8 @@ impl SsbhApp {
         // TODO: Only validate the models that were added?
         self.should_validate_models = true;
         self.should_update_thumbnails = true;
+        // Rebuilds render models, so reapply poses or both characters go back to bind pose.
+        self.animation_state.should_update_animations = true;
         // TODO: Only load new render models for better performance.
         self.render_actions
             .push_back(RenderAction::Model(RenderModelAction::Refresh));
@@ -522,6 +513,7 @@ impl SsbhApp {
         // This also reloads animations since animations are stored as indices.
         for model in &mut self.models {
             model.reload();
+            model.reset_viewport_transform();
         }
         self.sort_files();
 
@@ -547,6 +539,7 @@ impl SsbhApp {
         self.swing_state.hidden_collisions = Vec::new();
         self.camera_state.anim_path = None;
         self.render_actions.push_back(RenderAction::UpdateCamera);
+        self.ui_state.move_tool.exit_edit();
         // TODO: Reset selected indices?
         // TODO: Is there an easy way to write this?
     }
@@ -625,18 +618,40 @@ impl SsbhApp {
         let width = rect.width() * scale_factor;
         let height = rect.height() * scale_factor;
 
+        let (camera_pos, _, _, mvp_matrix) =
+            calculate_mvp(width.max(1.0), height.max(1.0), &self.camera_state.values);
+        let camera_pos = camera_pos.truncate();
+
+        let camera_lock = handle_move_tool_input(
+            ui,
+            rect,
+            mvp_matrix,
+            camera_pos,
+            &mut self.ui_state.move_tool,
+            &mut self.models,
+            &mut render_state.render_models,
+            self.region_screenshot.active,
+        );
+
         // It's possible to interact with the UI with the mouse over the viewport.
         // Disable tracking the mouse in this case to prevent unwanted camera rotations.
         // This mostly affects resizing the left and right side panels.
         let ui_contains_pointer = ui.ui_contains_pointer();
         self.camera_state.user_moved_camera = false;
-        if !self.region_screenshot.active
+        if camera_lock.allow_camera
+            && !self.region_screenshot.active
             && !ui.egui_wants_keyboard_input()
             && !ui.egui_is_using_pointer()
         {
             let moved = ui.input(|input| {
                 // Handle camera input here to get the viewport's actual size.
-                handle_input(&mut self.camera_state, input, height, ui_contains_pointer)
+                handle_input(
+                    &mut self.camera_state,
+                    input,
+                    height,
+                    ui_contains_pointer,
+                    camera_lock.allow_primary_drag,
+                )
             });
             self.camera_state.user_moved_camera = moved;
         }
@@ -667,8 +682,10 @@ impl SsbhApp {
             }
         }
 
-        // TODO: Avoid calculating the camera twice?
-        let (_, _, _, mvp_matrix) = calculate_mvp(width, height, &self.camera_state.values);
+        // Recalculate after camera input so gizmos line up with the new view.
+        let (camera_pos, _, _, mvp_matrix) =
+            calculate_mvp(width.max(1.0), height.max(1.0), &self.camera_state.values);
+        let camera_pos = camera_pos.truncate();
         // TODO: Find a way to avoid clone?
         let cb = egui_wgpu::Callback::new_paint_callback(
             rect,
@@ -682,6 +699,16 @@ impl SsbhApp {
             },
         );
         ui.painter().add(cb);
+
+        draw_move_tool_overlay(
+            ui,
+            rect,
+            mvp_matrix,
+            camera_pos,
+            &mut self.ui_state.move_tool,
+            &self.models,
+            self.region_screenshot.active,
+        );
 
         if let Some(file) = self.animation_gif_to_render.take() {
             match render_animation_to_gif(
@@ -826,13 +853,6 @@ impl SsbhApp {
             ctx,
             &mut self.ui_state.screenshot_settings_open,
             &mut self.screenshot_settings,
-        );
-
-        move_tool_window(
-            ctx,
-            &mut self.ui_state.move_tool_open,
-            &mut self.ui_state.move_tool.spacing,
-            &mut self.models,
         );
 
         if let Some(recording) = &self.gif_recording {
@@ -1246,6 +1266,7 @@ impl SsbhApp {
 
                 if let Some(folder_to_remove) = folder_to_remove {
                     if self.models.get(folder_to_remove).is_some() {
+                        self.ui_state.move_tool.on_model_removed(folder_to_remove);
                         self.models.remove(folder_to_remove);
                     }
                     self.render_actions
@@ -1642,18 +1663,22 @@ fn handle_input(
     input: &egui::InputState,
     viewport_height: f32,
     ui_contains_pointer: bool,
+    allow_primary_drag: bool,
 ) -> bool {
     let mut moved = false;
 
     // Left/right mouse drag should start in the viewport but can end anywhere.
     // This allows more screen space for dragging even with a small viewport.
     if ui_contains_pointer {
-        if input.pointer.primary_pressed() {
+        if allow_primary_drag && input.pointer.primary_pressed() {
             camera.is_mouse_primary_drag = true;
         }
         if input.pointer.secondary_pressed() {
             camera.is_mouse_secondary_drag = true;
         }
+    }
+    if !allow_primary_drag {
+        camera.is_mouse_primary_drag = false;
     }
     if input.pointer.primary_released() {
         camera.is_mouse_primary_drag = false;

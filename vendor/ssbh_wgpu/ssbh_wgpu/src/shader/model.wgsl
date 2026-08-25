@@ -673,6 +673,26 @@ fn GetShadow(light_position: vec4<f32>) -> f32 {
     return shadow;
 }
 
+fn ModelMat3() -> mat3x3<f32> {
+    return mat3x3(
+        per_model.model_transform[0].xyz,
+        per_model.model_transform[1].xyz,
+        per_model.model_transform[2].xyz
+    );
+}
+
+fn TransformModelDirection(v: vec3<f32>) -> vec3<f32> {
+    return normalize(ModelMat3() * v);
+}
+
+fn ModelTransformSign() -> f32 {
+    let det = determinant(ModelMat3());
+    if det < 0.0 {
+        return -1.0;
+    }
+    return 1.0;
+}
+
 fn VertexLightMap(colorSet2: vec4<f32>, colorSet2_1: vec4<f32>, colorSet2_2: vec4<f32>, colorSet2_3: vec4<f32>) -> vec4<f32> {
     // TODO: How to incorporate this into the actual code without exceeding attribute count limits?
     let lightMapMixWeight = vec4(1.0, 0.0, 0.0, 0.0);
@@ -698,8 +718,10 @@ fn vs_main(
         // Z offset used for the ore club item.
         out.clip_position.z -= per_material.custom_float[16].x / out.clip_position.w;
     }
-    out.normal = buffer0.normal0;
-    out.tangent = buffer0.tangent0;
+    let model_normal = TransformModelDirection(buffer0.normal0.xyz);
+    let model_tangent = TransformModelDirection(buffer0.tangent0.xyz);
+    out.normal = vec4(model_normal, buffer0.normal0.w);
+    out.tangent = vec4(model_tangent, buffer0.tangent0.w * ModelTransformSign());
 
     // TODO: How to update the SH lighting for each mesh?
     // The in game shaders just add these coefficients as uniforms.
@@ -707,7 +729,7 @@ fn vs_main(
     // This could just use PerModel for now based on the model type in the xmb.
     // Stages and fighters use different SH coefficients.
     // TODO: The easiest is to just update a global SH Coefficients buffer for now.
-    let shNormal = vec4(normalize(buffer0.normal0.xyz), 1.0);
+    let shNormal = vec4(model_normal, 1.0);
     let shAmbientR = dot(shNormal, vec4(0.14186, 0.04903, -0.082, 1.11054));
     let shAmbientG = dot(shNormal, vec4(0.14717, 0.03699, -0.08283, 1.11036));
     let shAmbientB = dot(shNormal, vec4(0.1419, 0.04334, -0.08283, 1.11018));

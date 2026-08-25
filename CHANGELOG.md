@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## unreleased
 
+## 0.11.7 - 2026-08-25
+### Changed
+* Replaced the Move Models slider window with a viewport Select Model tool. Hovering a model highlights it, clicking opens Blender-style move, rotate, and scale gizmos, and Exit edit mode returns to the default view.
+
+### Fixed
+* Adding another folder to the workspace no longer drops animations on models that were already loaded.
+* Select Model outlines only visible meshes and follows the current animation pose.
+* Select Model controls no longer draw on top of other windows.
+
 ## 0.11.6 - 2026-08-23
 ### Added
 * Added Automatically Download Updates in Preferences. When a new version is available, the Windows build is downloaded next to the current program. The New Release window also has a Download Update button.

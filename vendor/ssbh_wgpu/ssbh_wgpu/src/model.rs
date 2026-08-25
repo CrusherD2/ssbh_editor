@@ -1,7 +1,7 @@
 use crate::{
     animation::{
-        animate_materials, animate_skel_looped, animate_visibility, sample_frame,
-        AnimationTransforms,
+        animate_materials, animate_skel_looped, animate_skel_looped_with_edit, animate_visibility,
+        sample_frame, AnimatedBone, AnimationTransforms,
     },
     bone_rendering::*,
     shape::IndexedMeshBuffers,
@@ -14,7 +14,7 @@ use log::{debug, info};
 use mesh_creation::{
     material_data, Material, MeshBufferAccess, RenderMeshSharedData, TransformBuffers,
 };
-use pipeline::{pipeline, PipelineKey};
+use pipeline::{insert_pipeline_pair, PipelineKey};
 use ssbh_data::{
     matl_data::{MatlEntryData, SamplerData},
     meshex_data::EntryFlags,
@@ -51,6 +51,9 @@ pub struct RenderModel {
     skeleton_model_transform_buffer: wgpu::Buffer,
     per_model_light_set_index: glam::UVec4,
     model_transform: glam::Mat4,
+    /// Flip triangle winding. Needed when fighter `lr = -1` puts a negative
+    /// X-scale on Trans (reflection) without using a reflecting model transform.
+    pub invert_winding: bool,
 
     // Skeleton
     bone_render_data: BoneRenderData,
@@ -92,6 +95,7 @@ pub struct RenderMesh {
 
 struct BoneRenderData {
     joint_world_transforms: wgpu::Buffer,
+    bone_colors: wgpu::Buffer,
     bone_data: crate::shader::skeleton::bind_groups::BindGroup1,
     joint_data: crate::shader::skeleton::bind_groups::BindGroup1,
     // TODO: Use instancing instead?
@@ -139,8 +143,26 @@ impl RenderModel {
     ///
     /// Defaults to [glam::Mat4::IDENTITY]. Use [RenderModel::set_model_transform]
     /// to offset a model for side-by-side comparisons.
+    pub fn bone_names(&self) -> &[String] {
+        &self.bone_names
+    }
+
     pub fn model_transform(&self) -> glam::Mat4 {
         self.model_transform
+    }
+
+    /// Replace the skeleton debug colors. `colors[i]` is the color for bone `i`.
+    /// Missing entries stay black. Used to highlight flip.prc bones.
+    pub fn set_bone_colors(&self, queue: &wgpu::Queue, colors: &[[f32; 4]]) {
+        let mut padded = vec![[0.0f32; 4]; crate::animation::MAX_BONE_COUNT];
+        for (i, color) in colors.iter().take(padded.len()).enumerate() {
+            padded[i] = *color;
+        }
+        queue.write_buffer(
+            &self.bone_render_data.bone_colors,
+            0,
+            bytemuck::cast_slice(&padded),
+        );
     }
 
     /// Sets the world space `transform` applied to this model when rendering.
@@ -164,6 +186,18 @@ impl RenderModel {
             0,
             bytemuck::cast_slice(&[crate::shader::skeleton::ModelTransform { transform }]),
         );
+    }
+
+    /// Update GPU material uniforms for one matl entry without recreating pipelines.
+    pub fn update_material_params(
+        &mut self,
+        queue: &wgpu::Queue,
+        material: &ssbh_data::matl_data::MatlEntryData,
+        shared_data: &SharedRenderData,
+    ) {
+        if let Some(data) = self.material_data_by_label.get_mut(&material.material_label) {
+            data.update(queue, material, shared_data.database());
+        }
     }
 }
 
@@ -217,9 +251,12 @@ impl RenderModel {
                     .filter(|m| m.material_label == material.material_label)
                 {
                     let pipeline_key = mesh.pipeline_key.with_material(Some(material));
-                    self.pipelines.entry(pipeline_key).or_insert_with(|| {
-                        pipeline(device, &shared_data.pipeline_data, &pipeline_key)
-                    });
+                    insert_pipeline_pair(
+                        &mut self.pipelines,
+                        device,
+                        &shared_data.pipeline_data,
+                        pipeline_key,
+                    );
 
                     // Update the pipeline key for associated RenderMeshes.
                     mesh.pipeline_key = pipeline_key;
@@ -276,23 +313,7 @@ impl RenderModel {
                 current_frame,
                 should_loop,
             );
-
-            queue.write_data(
-                &self.transforms.skinning_transforms,
-                &[self.animation_transforms.animated_world_transforms],
-            );
-
-            queue.write_data(
-                &self.transforms.world_transforms,
-                &self.animation_transforms.world_transforms,
-            );
-
-            // TODO: Avoid allocating here?
-            let joint_transforms = joint_transforms(skel, &self.animation_transforms);
-            queue.write_data(
-                &self.bone_render_data.joint_world_transforms,
-                &joint_transforms,
-            );
+            self.upload_skel_buffers(queue, skel);
         }
 
         self.swing_render_data.animate_collisions(
@@ -302,6 +323,113 @@ impl RenderModel {
         );
 
         debug!("Apply Anim: {:?}", start.elapsed());
+    }
+
+    /// Like [Self::apply_anims], but `skel_edit` can remap sampled bone locals
+    /// before world transforms are evaluated.
+    pub fn apply_anims_with_skel_edit<'a>(
+        &mut self,
+        queue: &wgpu::Queue,
+        anims: impl Iterator<Item = &'a AnimData> + Clone,
+        skel: Option<&SkelData>,
+        matl: Option<&MatlData>,
+        hlpb: Option<&HlpbData>,
+        shared_data: &SharedRenderData,
+        current_frame: f32,
+        should_loop: bool,
+        skel_edit: impl FnOnce(&mut [(usize, AnimatedBone)]) -> Vec<String>,
+    ) {
+        let start = std::time::Instant::now();
+
+        for anim in anims.clone() {
+            let frame = sample_frame(current_frame, anim.final_frame_index, should_loop);
+            animate_visibility(anim, frame, &mut self.meshes);
+
+            if let Some(matl) = matl {
+                self.update_material_uniforms(anim, frame, matl, shared_data, queue);
+            }
+        }
+
+        if let Some(skel) = skel {
+            animate_skel_looped_with_edit(
+                &mut self.animation_transforms,
+                skel,
+                anims,
+                hlpb,
+                current_frame,
+                should_loop,
+                skel_edit,
+            );
+            self.upload_skel_buffers(queue, skel);
+        }
+
+        self.swing_render_data.animate_collisions(
+            queue,
+            skel,
+            &self.animation_transforms.world_transforms,
+        );
+
+        debug!("Apply Anim: {:?}", start.elapsed());
+    }
+
+    fn upload_skel_buffers(&mut self, queue: &wgpu::Queue, skel: &SkelData) {
+        queue.write_data(
+            &self.transforms.skinning_transforms,
+            &[self.animation_transforms.animated_world_transforms],
+        );
+        queue.write_data(
+            &self.transforms.world_transforms,
+            &self.animation_transforms.world_transforms,
+        );
+        let joint_transforms = joint_transforms(skel, &self.animation_transforms);
+        queue.write_data(
+            &self.bone_render_data.joint_world_transforms,
+            &joint_transforms,
+        );
+    }
+
+    /// Mutate animated world transforms and upload skinning / bone buffers.
+    ///
+    /// Call this after [Self::apply_anims] to apply extra skeleton edits such as
+    /// Smash Ultimate left-facing bone swaps from `flip.prc`.
+    pub fn apply_world_transform_edits(
+        &mut self,
+        queue: &wgpu::Queue,
+        skel: Option<&SkelData>,
+        mutate: impl FnOnce(&mut [glam::Mat4; crate::animation::MAX_BONE_COUNT]),
+    ) {
+        mutate(&mut self.animation_transforms.world_transforms);
+
+        let Some(skel) = skel else {
+            return;
+        };
+
+        let rest = AnimationTransforms::from_skel(skel);
+        for i in 0..skel.bones.len().min(crate::animation::MAX_BONE_COUNT) {
+            let anim_transform =
+                self.animation_transforms.world_transforms[i] * rest.world_transforms[i].inverse();
+            self.animation_transforms
+                .animated_world_transforms
+                .transforms[i] = anim_transform;
+            self.animation_transforms
+                .animated_world_transforms
+                .transforms_inv_transpose[i] = anim_transform.inverse().transpose();
+        }
+
+        queue.write_data(
+            &self.transforms.skinning_transforms,
+            &[self.animation_transforms.animated_world_transforms],
+        );
+        queue.write_data(
+            &self.transforms.world_transforms,
+            &self.animation_transforms.world_transforms,
+        );
+
+        let joint_transforms = joint_transforms(skel, &self.animation_transforms);
+        queue.write_data(
+            &self.bone_render_data.joint_world_transforms,
+            &joint_transforms,
+        );
     }
 
     /// Creates the data for rendering the collisions in `swing_prc`.
@@ -537,7 +665,11 @@ impl RenderModel {
                 if let Some(info) = shader_database.get(&mesh.shader_label) {
                     if info.has_required_attributes(&mesh.attribute_names) {
                         // TODO: Don't assume the pipeline exists?
-                        render_pass.set_pipeline(&self.pipelines[&mesh.pipeline_key]);
+                        let invert_winding = self.invert_winding
+                            || self.model_transform.determinant() < 0.0;
+                        let pipeline_key =
+                            mesh.pipeline_key.with_inverted_winding(invert_winding);
+                        render_pass.set_pipeline(&self.pipelines[&pipeline_key]);
                     } else {
                         render_pass.set_pipeline(invalid_attributes_pipeline);
                     }
@@ -614,7 +746,7 @@ impl RenderModel {
         for mesh in self
             .meshes
             .iter()
-            .filter(|m| m.is_selected || self.is_selected)
+            .filter(|m| m.is_visible && m.meshex_flags.draw_model && (m.is_selected || self.is_selected))
         {
             // Use defaults to still render outlines for models with missing materials.
             self.draw_mesh(
@@ -643,6 +775,25 @@ impl RenderModel {
                 &self.per_model_bind_group,
                 &self.default_material_data.material_uniforms_bind_group,
             );
+        }
+    }
+
+    pub fn bone_world_transforms(&self) -> Vec<(String, glam::Mat4)> {
+        self.bone_names_animated_world_transforms()
+            .map(|(name, transform)| (name.clone(), transform))
+            .collect()
+    }
+
+    pub fn clear_mesh_selection(&mut self) {
+        self.is_selected = false;
+        for mesh in &mut self.meshes {
+            mesh.is_selected = false;
+        }
+    }
+
+    pub fn select_mesh(&mut self, name: &str, subindex: u64) {
+        for mesh in &mut self.meshes {
+            mesh.is_selected = mesh.name == name && mesh.subindex == subindex;
         }
     }
 

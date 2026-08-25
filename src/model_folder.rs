@@ -15,6 +15,8 @@ pub struct ModelFolderState {
     /// World space offset applied when rendering for side-by-side comparisons.
     /// This does not modify the model data on disk.
     pub model_translation: glam::Vec3,
+    pub model_rotation: glam::Quat,
+    pub model_scale: glam::Vec3,
 }
 
 impl ModelFolderState {
@@ -33,6 +35,8 @@ impl ModelFolderState {
             swing_prc,
             is_meshlist_open: true,
             model_translation: glam::Vec3::ZERO,
+            model_rotation: glam::Quat::IDENTITY,
+            model_scale: glam::Vec3::ONE,
         }
     }
 
@@ -53,6 +57,21 @@ impl ModelFolderState {
             || !self.model.modls.is_empty()
             || !self.model.skels.is_empty()
             || !self.model.matls.is_empty()
+    }
+
+    /// Viewport-only transform used to offset models for comparison.
+    pub fn viewport_transform(&self) -> glam::Mat4 {
+        glam::Mat4::from_scale_rotation_translation(
+            self.model_scale,
+            self.model_rotation,
+            self.model_translation,
+        )
+    }
+
+    pub fn reset_viewport_transform(&mut self) {
+        self.model_translation = glam::Vec3::ZERO;
+        self.model_rotation = glam::Quat::IDENTITY;
+        self.model_scale = glam::Vec3::ONE;
     }
 
     pub fn reload(&mut self) {
@@ -159,6 +178,8 @@ mod tests {
             changed: FileChanged::default(),
             is_meshlist_open: true,
             model_translation: glam::Vec3::ZERO,
+            model_rotation: glam::Quat::IDENTITY,
+            model_scale: glam::Vec3::ONE,
         }
     }
 
@@ -191,6 +212,8 @@ mod tests {
             changed: FileChanged::default(),
             is_meshlist_open: true,
             model_translation: glam::Vec3::ZERO,
+            model_rotation: glam::Quat::IDENTITY,
+            model_scale: glam::Vec3::ONE,
         }
     }
 
