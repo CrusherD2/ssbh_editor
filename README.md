@@ -14,7 +14,9 @@ This repository is a **fork** of [ScanMountGoat/ssbh_editor](https://github.com/
 
 Click **Select Model** in the viewport (or Viewport > Select Model), hover a model to highlight it, then click to edit. Move, rotate, and scale with Blender-style gizmos (`G` / `R` / `S`). **Reset** clears that model's viewport offset. **Esc** or **Exit edit mode** returns to the default view.
 
-These transforms are viewport-only and are not written back to model files. Viewport > Arrange Side by Side spreads loaded models along the X axis. Viewport > Reset All Model Offsets clears every offset.
+These transforms are viewport-only and are not written back to model files. Viewport > **Arrange Side by Side** spreads loaded models along the X axis so you can compare costumes or characters. Viewport > Reset All Model Offsets clears every offset.
+
+![Two models arranged side by side](docs/screenshots/side-by-side.png)
 
 ![Select Model hover](docs/screenshots/select-model.png)
 
