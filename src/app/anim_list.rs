@@ -7,6 +7,30 @@ use crate::{
 use egui::{CollapsingHeader, Ui, collapsing_header::CollapsingState};
 
 pub fn anim_list(app: &mut SsbhApp, ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        if ui
+            .checkbox(
+                &mut app.animation_state.animate_helper_bones,
+                "Helper Bones",
+            )
+            .on_hover_text("Uncheck to keep bones whose names start with H_ at their rest pose.")
+            .changed()
+        {
+            app.animation_state.should_update_animations = true;
+        }
+        if ui
+            .checkbox(
+                &mut app.animation_state.animate_swing_bones,
+                "Swing Bones",
+            )
+            .on_hover_text("Uncheck to keep bones whose names start with S_ at their rest pose.")
+            .changed()
+        {
+            app.animation_state.should_update_animations = true;
+        }
+    });
+    ui.separator();
+
     let mut folder_to_add = None;
 
     // Only assign animations to folders with model files.

@@ -469,6 +469,10 @@ pub struct AnimationState {
     pub selected_slot: usize,
     pub animations: Vec<Vec<AnimationSlot>>,
     pub previous_frame_start: std::time::Instant,
+    /// When false, bones whose names start with `H_` stay at rest pose.
+    pub animate_helper_bones: bool,
+    /// When false, bones whose names start with `S_` stay at rest pose.
+    pub animate_swing_bones: bool,
 }
 
 impl Default for AnimationState {
@@ -485,6 +489,8 @@ impl Default for AnimationState {
             whole_frames: false,
             whole_frame_remainder: 0.0,
             playback_speed: 1.0,
+            animate_helper_bones: true,
+            animate_swing_bones: true,
         }
     }
 }

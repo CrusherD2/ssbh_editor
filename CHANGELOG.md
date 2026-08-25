@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## unreleased
 
+## 0.11.8 - 2026-08-25
+### Added
+* The Animations tab now has Helper Bones and Swing Bones checkboxes. Unchecking them keeps `H_` and `S_` bones at rest pose.
+
 ## 0.11.7 - 2026-08-25
 ### Changed
 * Replaced the Move Models slider window with a viewport Select Model tool. Hovering a model highlights it, clicking opens Blender-style move, rotate, and scale gizmos, and Exit edit mode returns to the default view.

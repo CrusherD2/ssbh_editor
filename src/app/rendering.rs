@@ -1,4 +1,7 @@
-use ssbh_wgpu::{CameraTransforms, SsbhRenderer, animation::camera::animate_camera};
+use ssbh_wgpu::{
+    CameraTransforms, SsbhRenderer,
+    animation::{AnimatedBone, camera::animate_camera},
+};
 
 use crate::{CameraState, CameraValues, RenderState};
 
@@ -172,7 +175,9 @@ impl SsbhApp {
                         .and_then(|(_, a)| a.as_ref())
                 });
 
-            render_model.apply_anims(
+            let animate_helper_bones = self.animation_state.animate_helper_bones;
+            let animate_swing_bones = self.animation_state.animate_swing_bones;
+            render_model.apply_anims_with_skel_edit(
                 queue,
                 animations,
                 model
@@ -200,9 +205,29 @@ impl SsbhApp {
                 &render_state.shared_data,
                 self.animation_state.current_frame,
                 self.animation_state.should_loop,
+                |bones| skip_prefixed_bone_anims(bones, animate_helper_bones, animate_swing_bones),
             );
         }
     }
+}
+
+fn skip_prefixed_bone_anims(
+    bones: &mut [(usize, AnimatedBone)],
+    animate_helper_bones: bool,
+    animate_swing_bones: bool,
+) -> Vec<String> {
+    let mut skip_hlpb = Vec::new();
+    for (_, bone) in bones.iter_mut() {
+        let name = bone.name().to_string();
+        let skip = (!animate_helper_bones && name.starts_with("H_"))
+            || (!animate_swing_bones && name.starts_with("S_"));
+        if skip {
+            let (translation, rotation, scale) = bone.rest_trs();
+            bone.set_current_trs(translation, rotation, scale);
+            skip_hlpb.push(name);
+        }
+    }
+    skip_hlpb
 }
 
 pub fn update_camera(
