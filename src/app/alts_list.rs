@@ -1,7 +1,8 @@
 use crate::app::SsbhApp;
-use crate::model_folder::ModelFolderState;
+use crate::model_folder::{AltInfo, ModelFolderState};
+use crate::AnimationState;
 use egui::{RichText, ScrollArea, Ui};
-use ssbh_wgpu::ModelFolder;
+use ssbh_wgpu::{swing::SwingPrc, ModelFolder};
 use std::path::{Path, PathBuf};
 
 fn alt_folder_display_name(folder_path: &Path) -> String {
@@ -12,32 +13,7 @@ fn alt_folder_display_name(folder_path: &Path) -> String {
         .rev()
         .take(4)
         .fold(PathBuf::new(), |acc, x| Path::new(&x).join(acc));
-    let path = path.to_string_lossy();
-    path.to_string()
-}
-
-pub struct AltState {
-    pub found_alts: Vec<AltInfo>,
-    pub selected_alt: Option<String>,
-    pub base_alt_name: Option<String>,
-}
-
-#[derive(Clone)]
-pub struct AltInfo {
-    pub name: String,
-    pub path: PathBuf,
-    pub matching_files: Vec<String>,
-    pub base_alt_name: Option<String>,
-}
-
-impl Default for AltState {
-    fn default() -> Self {
-        Self {
-            found_alts: Vec::new(),
-            selected_alt: None,
-            base_alt_name: None,
-        }
-    }
+    path.to_string_lossy().to_string()
 }
 
 pub fn alts_list(app: &mut SsbhApp, ui: &mut Ui) {
@@ -46,15 +22,15 @@ pub fn alts_list(app: &mut SsbhApp, ui: &mut Ui) {
         return;
     }
 
-    // Filter for model folders only (folders that contain model files)
-    let model_folders: Vec<_> = app
+    let model_indices: Vec<usize> = app
         .models
-        .iter_mut()
+        .iter()
         .enumerate()
         .filter(|(_, model)| model.is_model_folder())
+        .map(|(i, _)| i)
         .collect();
 
-    if model_folders.is_empty() {
+    if model_indices.is_empty() {
         ui.label("No model folders loaded. Please load a model folder first.");
         return;
     }
@@ -62,13 +38,12 @@ pub fn alts_list(app: &mut SsbhApp, ui: &mut Ui) {
     ScrollArea::vertical()
         .auto_shrink([false; 2])
         .show(ui, |ui| {
-            for (folder_index, model) in model_folders {
-                let folder_path = model.folder_path.clone();
+            for folder_index in model_indices {
+                let folder_path = app.models[folder_index].folder_path.clone();
                 let base_alt_name = extract_alt_name(&folder_path);
 
-                // Per-folder alt state (reuse global for now, could be per-folder if needed)
-                if app.ui_state.alt_state.base_alt_name.is_none() {
-                    app.ui_state.alt_state.base_alt_name = base_alt_name.clone();
+                if app.models[folder_index].alt_preview.base_alt_name.is_none() {
+                    app.models[folder_index].alt_preview.base_alt_name = base_alt_name.clone();
                 }
 
                 ui.separator();
@@ -85,94 +60,96 @@ pub fn alts_list(app: &mut SsbhApp, ui: &mut Ui) {
                         ui.label(RichText::new(base_name).strong());
                     }
                 });
-                if app.ui_state.alt_state.selected_alt.is_some() {
-                    if ui.button("Return to Base").clicked() {
-                        // Preserve current animation state
-                        let current_frame = app.animation_state.current_frame;
-                        let is_playing = app.animation_state.is_playing;
-                        let should_loop = app.animation_state.should_loop;
-                        let whole_frames = app.animation_state.whole_frames;
-                        let playback_speed = app.animation_state.playback_speed;
-                        let selected_folder = app.animation_state.selected_folder;
-                        let selected_slot = app.animation_state.selected_slot;
-                        let animations = app.animation_state.animations.clone();
 
-                        app.ui_state.alt_state.selected_alt = None;
-                        model.reload();
+                let previewing_other_alt = app.models[folder_index]
+                    .alt_preview
+                    .selected_alt
+                    .as_ref()
+                    .is_some_and(|selected| Some(selected) != base_alt_name.as_ref());
 
-                        // Restore animation state
-                        app.animation_state.current_frame = current_frame;
-                        app.animation_state.is_playing = is_playing;
-                        app.animation_state.should_loop = should_loop;
-                        app.animation_state.whole_frames = whole_frames;
-                        app.animation_state.playback_speed = playback_speed;
-                        app.animation_state.selected_folder = selected_folder;
-                        app.animation_state.selected_slot = selected_slot;
-                        app.animation_state.animations = animations;
-
-                        // Trigger animation update to ensure the model stays in the current pose
-                        app.animation_state.should_update_animations = true;
-
-                        app.render_actions
-                            .push_back(crate::app::RenderAction::Model(
-                                crate::app::RenderModelAction::Update(folder_index),
-                            ));
-                    }
+                if previewing_other_alt && ui.button("Return to Base").clicked() {
+                    let snapshot = snapshot_animation(&app.animation_state);
+                    let model = &mut app.models[folder_index];
+                    model.alt_preview.selected_alt = model.alt_preview.base_alt_name.clone();
+                    restore_base_files(model);
+                    restore_animation(&mut app.animation_state, snapshot);
+                    app.animation_state.should_update_animations = true;
+                    app.should_update_thumbnails = true;
+                    app.should_validate_models = true;
+                    app.render_actions
+                        .push_back(crate::app::RenderAction::Model(
+                            crate::app::RenderModelAction::Update(folder_index),
+                        ));
                 }
+
                 ui.add_space(8.0);
-                if ui.button("🔍 Look for Recolors").clicked() {
+                if ui
+                    .button("🔍 Look for Recolors")
+                    .on_hover_text(
+                        "Search sibling folders. Selecting an alt loads its textures and model files for this character only.",
+                    )
+                    .clicked()
+                {
                     if let Some(base_name) = &base_alt_name {
                         let alts = find_alts(&folder_path, base_name);
-                        app.ui_state.alt_state.found_alts = alts;
+                        app.models[folder_index].alt_preview.found_alts = alts;
                     }
                 }
-                if !app.ui_state.alt_state.found_alts.is_empty() {
-                    if let Some(selected_alt) = &app.ui_state.alt_state.selected_alt {
-                        ui.horizontal(|ui| {
-                            ui.label("Currently selected:");
-                            ui.label(
-                                RichText::new(selected_alt)
-                                    .strong()
-                                    .color(egui::Color32::from_rgb(0, 255, 0)),
-                            );
-                        });
-                        ui.separator();
-                    }
-                    let mut selected_alt_name = None;
-                    for alt in &app.ui_state.alt_state.found_alts {
-                        ui.horizontal(|ui| {
-                            let is_selected =
-                                app.ui_state.alt_state.selected_alt.as_ref() == Some(&alt.name);
-                            if ui.selectable_label(is_selected, &alt.name).clicked() {
-                                selected_alt_name = Some(alt.clone());
-                            }
-                            ui.label(format!("({} files)", alt.matching_files.len()));
-                        });
-                    }
-                    if let Some(alt) = selected_alt_name {
-                        app.ui_state.alt_state.selected_alt = Some(alt.name.clone());
-                        apply_alt_files(
-                            model,
-                            &alt,
-                            &mut app.animation_state,
-                            &mut app.should_update_thumbnails,
-                        );
-                        app.render_actions
-                            .push_back(crate::app::RenderAction::Model(
-                                crate::app::RenderModelAction::Update(folder_index),
-                            ));
-                    }
-                } else {
+
+                let found_alts = app.models[folder_index].alt_preview.found_alts.clone();
+                if found_alts.is_empty() {
                     ui.label("No alts found. Click 'Look for Recolors' to search.");
+                    continue;
+                }
+
+                if let Some(selected_alt) =
+                    app.models[folder_index].alt_preview.selected_alt.clone()
+                {
+                    ui.horizontal(|ui| {
+                        ui.label("Currently selected:");
+                        ui.label(
+                            RichText::new(selected_alt)
+                                .strong()
+                                .color(egui::Color32::from_rgb(0, 255, 0)),
+                        );
+                    });
+                    ui.separator();
+                }
+
+                let mut selected_alt = None;
+                for alt in &found_alts {
+                    ui.horizontal(|ui| {
+                        let is_selected = app.models[folder_index]
+                            .alt_preview
+                            .selected_alt
+                            .as_ref()
+                            == Some(&alt.name);
+                        if ui.selectable_label(is_selected, &alt.name).clicked() {
+                            selected_alt = Some(alt.clone());
+                        }
+                        ui.label(format!("({} files)", alt.matching_files.len()));
+                    });
+                }
+
+                if let Some(alt) = selected_alt {
+                    let snapshot = snapshot_animation(&app.animation_state);
+                    let model = &mut app.models[folder_index];
+                    model.alt_preview.selected_alt = Some(alt.name.clone());
+                    apply_alt_files(model, &alt);
+                    restore_animation(&mut app.animation_state, snapshot);
+                    app.animation_state.should_update_animations = true;
+                    app.should_update_thumbnails = true;
+                    app.should_validate_models = true;
+                    app.render_actions
+                        .push_back(crate::app::RenderAction::Model(
+                            crate::app::RenderModelAction::Update(folder_index),
+                        ));
                 }
             }
         });
 }
 
 pub fn extract_alt_name(folder_path: &Path) -> Option<String> {
-    // Extract the alt name from the folder path
-    // Example: "C:\Users\Cesar\AppData\Roaming\suyu\sdmc\ultimate\mods\(Moveset) Z Broly\fighter\ganon\model\body\c104"
-    // Should extract "c104"
     folder_path
         .file_name()
         .and_then(|name| name.to_str())
@@ -182,193 +159,137 @@ pub fn extract_alt_name(folder_path: &Path) -> Option<String> {
 fn find_alts(base_folder_path: &Path, base_alt_name: &str) -> Vec<AltInfo> {
     let mut alts = Vec::new();
 
-    // Add the base alt itself first
-    let base_alt_path = base_folder_path.to_path_buf();
-    let matching_files = find_matching_files(base_folder_path, &base_alt_path);
+    let matching_files = list_shared_files(base_folder_path, base_folder_path);
     if !matching_files.is_empty() {
         alts.push(AltInfo {
             name: base_alt_name.to_string(),
-            path: base_alt_path,
+            path: base_folder_path.to_path_buf(),
             matching_files,
-            base_alt_name: Some(base_alt_name.to_string()),
         });
     }
 
-    // Get the parent directory (the body folder)
-    if let Some(parent_dir) = base_folder_path.parent() {
-        if let Ok(entries) = std::fs::read_dir(parent_dir) {
-            for entry in entries {
-                if let Ok(entry) = entry {
-                    let path = entry.path();
+    if let Some(parent_dir) = base_folder_path.parent()
+        && let Ok(entries) = std::fs::read_dir(parent_dir)
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
 
-                    // Skip if it's not a directory or if it's the base alt (already added)
-                    if !path.is_dir() || path.file_name().unwrap_or_default() == base_alt_name {
-                        continue;
-                    }
+            let Some(alt_name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string)
+            else {
+                continue;
+            };
 
-                    let alt_name = if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                        name.to_string()
-                    } else {
-                        continue;
-                    };
+            if alt_name == base_alt_name || alt_name.ends_with(".marker") {
+                continue;
+            }
 
-                    // Skip .marker files
-                    if alt_name.ends_with(".marker") {
-                        continue;
-                    }
-
-                    // Find matching files between the base alt and this alt
-                    let matching_files = find_matching_files(base_folder_path, &path);
-
-                    if !matching_files.is_empty() {
-                        alts.push(AltInfo {
-                            name: alt_name,
-                            path,
-                            matching_files,
-                            base_alt_name: Some(base_alt_name.to_string()),
-                        });
-                    }
-                }
+            let matching_files = list_shared_files(base_folder_path, &path);
+            if !matching_files.is_empty() {
+                alts.push(AltInfo {
+                    name: alt_name,
+                    path,
+                    matching_files,
+                });
             }
         }
     }
 
+    alts.sort_by(|a, b| a.name.cmp(&b.name));
     alts
 }
 
-fn find_matching_files(base_path: &Path, alt_path: &Path) -> Vec<String> {
+fn list_shared_files(base_path: &Path, alt_path: &Path) -> Vec<String> {
     let mut matching_files = Vec::new();
 
-    // Get all files in the base path
-    if let Ok(base_entries) = std::fs::read_dir(base_path) {
-        for base_entry in base_entries {
-            if let Ok(base_entry) = base_entry {
-                let base_file_path = base_entry.path();
+    let Ok(base_entries) = std::fs::read_dir(base_path) else {
+        return matching_files;
+    };
 
-                if base_file_path.is_file() {
-                    if let Some(file_name) = base_file_path.file_name() {
-                        let alt_file_path = alt_path.join(file_name);
-
-                        if alt_file_path.exists() && alt_file_path.is_file() {
-                            if let Some(name_str) = file_name.to_str() {
-                                // Only include .nutexb files
-                                if name_str.ends_with(".nutexb") {
-                                    matching_files.push(name_str.to_string());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+    for base_entry in base_entries.flatten() {
+        let base_file_path = base_entry.path();
+        if !base_file_path.is_file() {
+            continue;
+        }
+        let Some(file_name) = base_file_path.file_name() else {
+            continue;
+        };
+        let alt_file_path = alt_path.join(file_name);
+        if alt_file_path.is_file()
+            && let Some(name_str) = file_name.to_str()
+        {
+            matching_files.push(name_str.to_string());
         }
     }
 
+    matching_files.sort();
     matching_files
 }
 
-pub fn apply_alt_files(
-    model: &mut ModelFolderState,
-    alt: &AltInfo,
-    animation_state: &mut crate::AnimationState,
-    should_update_thumbnails: &mut bool,
-) {
-    // Preserve current animation state
-    let current_frame = animation_state.current_frame;
-    let is_playing = animation_state.is_playing;
-    let should_loop = animation_state.should_loop;
-    let whole_frames = animation_state.whole_frames;
-    let playback_speed = animation_state.playback_speed;
-    let selected_folder = animation_state.selected_folder;
-    let selected_slot = animation_state.selected_slot;
-    let animations = animation_state.animations.clone();
+fn apply_alt_files(model: &mut ModelFolderState, alt: &AltInfo) {
+    let translation = model.model_translation;
+    let rotation = model.model_rotation;
+    let scale = model.model_scale;
 
-    // Load the alt folder to get its files
-    let alt_model = ModelFolder::load_folder(&alt.path);
+    load_preview_folder(model, &alt.path);
 
-    // Get the base alt path from the current model's folder path
-    let base_alt_path = if let Some(base_alt_name) = &alt.base_alt_name {
-        model.folder_path.parent().unwrap().join(base_alt_name)
-    } else {
-        // Fallback to current path if no base alt name
-        model.folder_path.clone()
-    };
+    model.model_translation = translation;
+    model.model_rotation = rotation;
+    model.model_scale = scale;
+}
 
-    // Load the base alt folder to get its files
-    let base_model = ModelFolder::load_folder(&base_alt_path);
+fn restore_base_files(model: &mut ModelFolderState) {
+    let translation = model.model_translation;
+    let rotation = model.model_rotation;
+    let scale = model.model_scale;
 
-    // Get all .nutexb files in the current model
-    let current_nutexb_files: Vec<String> = model
-        .model
-        .nutexbs
-        .iter()
-        .map(|(name, _)| name.clone())
-        .collect();
+    load_preview_folder(model, &model.folder_path.clone());
 
-    // Replace matching .nutexb files in the model with files from the alt
-    for file_name in &alt.matching_files {
-        // Only replace .nutexb files
-        if file_name.ends_with(".nutexb") {
-            if let Some((_, alt_nutexb)) =
-                alt_model.nutexbs.iter().find(|(name, _)| name == file_name)
-            {
-                if let Some((_, model_nutexb)) = model
-                    .model
-                    .nutexbs
-                    .iter_mut()
-                    .find(|(name, _)| name == file_name)
-                {
-                    *model_nutexb = alt_nutexb.clone();
-                }
-            }
-        }
-    }
+    model.model_translation = translation;
+    model.model_rotation = rotation;
+    model.model_scale = scale;
+}
 
-    // Revert any .nutexb files that aren't in the new alt back to the base alt
-    for file_name in &current_nutexb_files {
-        if file_name.ends_with(".nutexb") && !alt.matching_files.contains(file_name) {
-            if let Some((_, base_nutexb)) = base_model
-                .nutexbs
-                .iter()
-                .find(|(name, _)| name == file_name)
-            {
-                if let Some((_, model_nutexb)) = model
-                    .model
-                    .nutexbs
-                    .iter_mut()
-                    .find(|(name, _)| name == file_name)
-                {
-                    *model_nutexb = base_nutexb.clone();
-                }
-            }
-        }
-    }
-
-    // Mark the model as changed to trigger revalidation and re-rendering
+fn load_preview_folder(model: &mut ModelFolderState, path: &Path) {
+    model.model = ModelFolder::load_folder(path);
+    model.swing_prc = SwingPrc::from_file(path.join("swing.prc"));
     model.changed = crate::model_folder::FileChanged::from_model(&model.model);
+    model.thumbnails.clear();
+}
 
-    // Clear existing thumbnails for the changed files so they'll be regenerated
-    for file_name in &alt.matching_files {
-        if file_name.ends_with(".nutexb") {
-            // Remove the thumbnail for this file so it gets regenerated
-            model.thumbnails.retain(|(name, _, _)| name != file_name);
-        }
+struct AnimSnapshot {
+    current_frame: f32,
+    is_playing: bool,
+    should_loop: bool,
+    whole_frames: bool,
+    playback_speed: f32,
+    selected_folder: usize,
+    selected_slot: usize,
+    animations: Vec<Vec<crate::AnimationSlot>>,
+}
+
+fn snapshot_animation(animation_state: &AnimationState) -> AnimSnapshot {
+    AnimSnapshot {
+        current_frame: animation_state.current_frame,
+        is_playing: animation_state.is_playing,
+        should_loop: animation_state.should_loop,
+        whole_frames: animation_state.whole_frames,
+        playback_speed: animation_state.playback_speed,
+        selected_folder: animation_state.selected_folder,
+        selected_slot: animation_state.selected_slot,
+        animations: animation_state.animations.clone(),
     }
+}
 
-    // Restore animation state
-    animation_state.current_frame = current_frame;
-    animation_state.is_playing = is_playing;
-    animation_state.should_loop = should_loop;
-    animation_state.whole_frames = whole_frames;
-    animation_state.playback_speed = playback_speed;
-    animation_state.selected_folder = selected_folder;
-    animation_state.selected_slot = selected_slot;
-    animation_state.animations = animations;
-
-    // Trigger animation update to ensure the model stays in the current pose
-    animation_state.should_update_animations = true;
-
-    // Trigger thumbnail updates for the changed files
-    *should_update_thumbnails = true;
-
-    println!("Applied alt files: {:?}", alt.matching_files);
+fn restore_animation(animation_state: &mut AnimationState, snapshot: AnimSnapshot) {
+    animation_state.current_frame = snapshot.current_frame;
+    animation_state.is_playing = snapshot.is_playing;
+    animation_state.should_loop = snapshot.should_loop;
+    animation_state.whole_frames = snapshot.whole_frames;
+    animation_state.playback_speed = snapshot.playback_speed;
+    animation_state.selected_folder = snapshot.selected_folder;
+    animation_state.selected_slot = snapshot.selected_slot;
+    animation_state.animations = snapshot.animations;
 }

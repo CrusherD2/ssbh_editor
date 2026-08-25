@@ -2,7 +2,10 @@ use std::path::Path;
 
 use crate::{
     CameraState,
-    app::shortcut::{ADD_FOLDER, OPEN_FOLDER, RELOAD_SHORTCUT, format_shortcut},
+    app::shortcut::{
+        ADD_FOLDER, HIDE_SIDE_PANELS, OPEN_FOLDER, RELOAD_SHORTCUT, SHOW_SIDE_PANELS,
+        format_shortcut,
+    },
 };
 
 use super::{RenderAction, RenderModelAction, SsbhApp, window::arrange_side_by_side};
@@ -21,6 +24,16 @@ pub fn menu_bar(app: &mut SsbhApp, ui: &mut Ui) {
 
     if ui.input_mut(|i| i.consume_shortcut(&RELOAD_SHORTCUT)) {
         app.reload_workspace();
+    }
+
+    if ui.input_mut(|i| i.consume_shortcut(&HIDE_SIDE_PANELS)) {
+        app.show_left_panel = false;
+        app.show_right_panel = false;
+    }
+
+    if ui.input_mut(|i| i.consume_shortcut(&SHOW_SIDE_PANELS)) {
+        app.show_left_panel = true;
+        app.show_right_panel = true;
     }
 
     egui::MenuBar::new().ui(ui, |ui| {
@@ -229,6 +242,15 @@ pub fn menu_bar(app: &mut SsbhApp, ui: &mut Ui) {
             ui.checkbox(&mut app.show_left_panel, "Left Panel");
             ui.checkbox(&mut app.show_right_panel, "Right Panel");
             ui.checkbox(&mut app.show_bottom_panel, "Bottom Panel");
+            ui.separator();
+            ui.label(format!(
+                "{} hides the side panels",
+                format_shortcut(&HIDE_SIDE_PANELS)
+            ));
+            ui.label(format!(
+                "{} shows the side panels",
+                format_shortcut(&SHOW_SIDE_PANELS)
+            ));
         });
 
         ui.menu_button("Help", |ui| {

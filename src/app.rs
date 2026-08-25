@@ -223,7 +223,6 @@ pub struct UiState {
     pub hlpb_editor: HlpbEditorState,
     pub mesh_editor: MeshEditorState,
     pub nutexb_editor: NutexbEditorState,
-    pub alt_state: alts_list::AltState,
     pub move_tool: MoveToolState,
 }
 

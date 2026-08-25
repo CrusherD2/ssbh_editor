@@ -7,6 +7,10 @@ pub const ADD_FOLDER: KeyboardShortcut =
 
 pub const RELOAD_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
 
+pub const HIDE_SIDE_PANELS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
+
+pub const SHOW_SIDE_PANELS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F2);
+
 pub fn format_shortcut(shortcut: &KeyboardShortcut) -> String {
     // egui has this method but doesn't format shortcut symbols.
     // TODO: This function might not be needed on newer versions.

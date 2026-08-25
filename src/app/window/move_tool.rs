@@ -517,7 +517,7 @@ fn toolbar_tool_button(
 
 fn draw_hint(ui: &mut Ui, viewport: Rect, text: &str) {
     let painter = ui.painter();
-    let pos = Pos2::new(viewport.center().x, viewport.min.y + 16.0);
+    let pos = Pos2::new(viewport.center().x, viewport.min.y + 44.0);
     let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(14.0), Color32::WHITE);
     let rect = Rect::from_center_size(
         pos + Vec2::new(0.0, galley.size().y * 0.5),

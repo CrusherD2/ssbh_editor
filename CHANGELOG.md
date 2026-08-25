@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## unreleased
 
+## 0.11.9 - 2026-08-25
+### Added
+* Recolors can preview full alt folders, including meshes, skeletons, materials, and other model files, so remodels work as well as texture swaps.
+* F1 hides the left and right panels. F2 shows them again.
+
+### Fixed
+* Recolor selection is stored per model, so two characters in the workspace can preview different alts at the same time.
+* The Select Model hint bar no longer sits behind the Select Model button.
+
 ## 0.11.8 - 2026-08-25
 ### Added
 * The Animations tab now has Helper Bones and Swing Bones checkboxes. Unchecking them keeps `H_` and `S_` bones at rest pose.

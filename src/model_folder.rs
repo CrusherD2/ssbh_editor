@@ -4,6 +4,21 @@ use ssbh_wgpu::{ModelFolder, SharedRenderData, swing::SwingPrc};
 
 use crate::{Thumbnail, validation::ModelFolderValidationErrors};
 
+/// Preview state for one loaded model folder's Recolors tab.
+#[derive(Clone, Default)]
+pub struct FolderAltState {
+    pub found_alts: Vec<AltInfo>,
+    pub selected_alt: Option<String>,
+    pub base_alt_name: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct AltInfo {
+    pub name: String,
+    pub path: PathBuf,
+    pub matching_files: Vec<String>,
+}
+
 pub struct ModelFolderState {
     pub folder_path: PathBuf,
     pub model: ModelFolder,
@@ -17,6 +32,8 @@ pub struct ModelFolderState {
     pub model_translation: glam::Vec3,
     pub model_rotation: glam::Quat,
     pub model_scale: glam::Vec3,
+    /// Per-folder Recolors tab state so each model can preview a different alt.
+    pub alt_preview: FolderAltState,
 }
 
 impl ModelFolderState {
@@ -37,6 +54,7 @@ impl ModelFolderState {
             model_translation: glam::Vec3::ZERO,
             model_rotation: glam::Quat::IDENTITY,
             model_scale: glam::Vec3::ONE,
+            alt_preview: Default::default(),
         }
     }
 
@@ -78,6 +96,8 @@ impl ModelFolderState {
         // Make sure the ModelFolder is updated first.
         self.model = ModelFolder::load_folder(&self.folder_path);
         self.changed = FileChanged::from_model(&self.model);
+        self.swing_prc = SwingPrc::from_file(self.folder_path.join("swing.prc"));
+        self.alt_preview.selected_alt = self.alt_preview.base_alt_name.clone();
     }
 }
 
@@ -180,6 +200,7 @@ mod tests {
             model_translation: glam::Vec3::ZERO,
             model_rotation: glam::Quat::IDENTITY,
             model_scale: glam::Vec3::ONE,
+            alt_preview: Default::default(),
         }
     }
 
@@ -214,6 +235,7 @@ mod tests {
             model_translation: glam::Vec3::ZERO,
             model_rotation: glam::Quat::IDENTITY,
             model_scale: glam::Vec3::ONE,
+            alt_preview: Default::default(),
         }
     }
 

@@ -42,9 +42,9 @@ These transforms are viewport-only and are not written back to model files. View
 
 ### Recolors
 
-![Recolors tab](docs/screenshots/recolors.png)
+![Recolors tab with two models](docs/screenshots/recolors.png)
 
-The **Recolors** tab can search nearby costume folders (`c00`, `c01`, …) and preview another alt without rebuilding the whole workspace. Animation playback is kept when you switch alts or return to the base costume.
+The **Recolors** tab can search nearby costume folders (`c00`, `c01`, …) and preview another alt without rebuilding the whole workspace. Each loaded model has its own selection, so Mario can stay on `c04` while Captain Falcon uses `c05`. Choosing an alt loads that folder's textures **and** model files (`numshb`, `nusktb`, `numatb`, `numdlb`, and the rest), so remodels work, not just recolors. Animation playback and viewport placement are kept when you switch alts or return to the base costume.
 
 ### Other additions
 
