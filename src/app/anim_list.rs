@@ -1,5 +1,5 @@
 use crate::{
-    AnimationIndex, AnimationSlot, ModelFolderState,
+    AnimationIndex, AnimationSlot, ModelFolderState, ThrownLinkState,
     app::{SsbhApp, folder_display_name},
     model_folder::find_anim_folders,
     widgets::EyeCheckBox,
@@ -33,23 +33,34 @@ pub fn anim_list(app: &mut SsbhApp, ui: &mut Ui) {
 
     let mut folder_to_add = None;
 
-    // Only assign animations to folders with model files.
-    for (model_index, model) in app
+    let model_folder_indices: Vec<usize> = app
         .models
         .iter()
         .enumerate()
         .filter(|(_, model)| model.is_model_folder())
-    {
+        .map(|(model_index, _)| model_index)
+        .collect();
+
+    // Only assign animations to folders with model files.
+    for model_index in model_folder_indices {
         let mut slot_to_remove = None;
+        let mut thrown_changed = false;
 
         let id = ui.make_persistent_id("animlist").with(model_index);
-        CollapsingHeader::new(folder_display_name(model))
+        CollapsingHeader::new(folder_display_name(&app.models[model_index]))
             .id_salt(id)
             .default_open(true)
             .show(ui, |ui| {
-                // Associate animations with the model folder by name.
-                // TODO: Is is it worth precomputing this list for performance?
-                let available_folders = find_anim_folders(model, &app.models);
+                let available_folders =
+                    find_anim_folders(&app.models[model_index], &app.models);
+
+                thrown_changed |= show_thrown_link_ui(
+                    ui,
+                    &mut app.thrown_link_state,
+                    &app.models,
+                    model_index,
+                    id.with("thrown"),
+                );
 
                 if available_folders.is_empty() {
                     let message = "No matching animations found for this folder. \
@@ -84,7 +95,7 @@ pub fn anim_list(app: &mut SsbhApp, ui: &mut Ui) {
                     }
                 }
 
-                let motion_path = model
+                let motion_path = app.models[model_index]
                     .folder_path
                     .as_os_str()
                     .to_string_lossy()
@@ -103,11 +114,101 @@ pub fn anim_list(app: &mut SsbhApp, ui: &mut Ui) {
                     folder_to_add = Some(motion_path);
                 }
             });
+
+        if thrown_changed {
+            app.animation_state.should_update_animations = true;
+        }
     }
 
     if let Some(folder) = folder_to_add {
         app.add_folder_to_workspace(folder, false);
     }
+}
+
+fn show_thrown_link_ui(
+    ui: &mut Ui,
+    thrown_link_state: &mut ThrownLinkState,
+    models: &[ModelFolderState],
+    model_index: usize,
+    id: egui::Id,
+) -> bool {
+    let other_models: Vec<(usize, &ModelFolderState)> = models
+        .iter()
+        .enumerate()
+        .filter(|(i, model)| *i != model_index && model.is_model_folder())
+        .collect();
+
+    let link = thrown_link_state
+        .attacker_model
+        .get_mut(model_index);
+
+    let Some(link) = link else {
+        return false;
+    };
+
+    ui.separator();
+
+    let mut changed = false;
+    let mut is_thrown = link.is_some();
+    if ui
+        .checkbox(&mut is_thrown, "Make character thrown")
+        .on_hover_text(
+            "Link this model's rot bone to the throw bone on another model.\n\
+             Animations on both models can still be loaded independently.",
+        )
+        .changed()
+    {
+        if is_thrown {
+            *link = other_models.first().map(|(i, _)| *i);
+        } else {
+            *link = None;
+        }
+        changed = true;
+    }
+
+    if is_thrown {
+        if other_models.is_empty() {
+            ui.label("Add another model folder to link as the attacker.");
+            *link = None;
+        } else {
+            ui.horizontal(|ui| {
+                ui.label("Attacker model");
+                changed |= thrown_attacker_combo_box(ui, &other_models, id.with("attacker"), link);
+            });
+
+            if link.is_none() {
+                *link = other_models.first().map(|(i, _)| *i);
+            }
+        }
+    }
+
+    changed
+}
+
+fn thrown_attacker_combo_box(
+    ui: &mut Ui,
+    models: &[(usize, &ModelFolderState)],
+    id: egui::Id,
+    attacker_index: &mut Option<usize>,
+) -> bool {
+    let selected_text = attacker_index
+        .and_then(|index| models.iter().find(|(i, _)| *i == index))
+        .map(|(_, model)| folder_display_name(model))
+        .unwrap_or_else(|| "Select attacker model...".to_owned());
+
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(id)
+        .width(200.0)
+        .selected_text(selected_text)
+        .show_ui(ui, |ui| {
+            for (index, model) in models {
+                changed |= ui
+                    .selectable_value(attacker_index, Some(*index), folder_display_name(model))
+                    .changed();
+            }
+        });
+
+    changed
 }
 
 fn show_anim_slot(

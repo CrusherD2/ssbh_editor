@@ -20,6 +20,8 @@ struct RenderSettings {
     layer: vec4<u32>,
     texture_slot: vec4<u32>,
     texture_size: vec4<f32>,
+    // Per-channel additive lightness in the range [-1.0, 1.0].
+    channel_lightness: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -90,6 +92,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
     
+    // Apply per-channel lightness before channel masking.
+    outColor = clamp(outColor + render_settings.channel_lightness, vec4(0.0), vec4(1.0));
+
     // Use grayscale for single channels.
     let rgba = render_settings.render_rgba;
     if (rgba.r == 1.0 && rgba.g == 0.0 && rgba.b == 0.0) {

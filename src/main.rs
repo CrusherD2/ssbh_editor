@@ -24,6 +24,7 @@ use ssbh_editor::{
     thumbnail::{generate_default_thumbnails, Thumbnail},
     update::{check_for_updates, LatestReleaseInfo},
     update_color_theme, widgets_dark, AnimationState, CameraState, RenderState, SwingState,
+    ThrownLinkState,
 };
 use ssbh_wgpu::{BoneNameRenderer, SsbhRenderer};
 
@@ -229,6 +230,7 @@ fn create_app(
         ui_state: UiState::default(),
         animation_state: AnimationState::default(),
         swing_state: SwingState::default(),
+        thrown_link_state: ThrownLinkState::default(),
         show_left_panel: true,
         show_right_panel: true,
         show_bottom_panel: true,
@@ -250,6 +252,7 @@ fn create_app(
         previous_viewport_width: 512.0,
         previous_viewport_height: 512.0,
         has_initialized_zoom_factor: false,
+        nutexb_model_preview: None,
     }
 }
 

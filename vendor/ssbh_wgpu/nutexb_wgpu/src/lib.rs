@@ -26,6 +26,9 @@ pub struct RenderSettings {
     /// Cube maps have six layers.
     /// Depth textures should take values up to the texture's depth in pixels.
     pub layer: u32,
+    /// Per-channel additive lightness for `[red, green, blue, alpha]`.
+    /// Values are in the range `[-100, 100]` where `0` is unchanged.
+    pub channel_lightness: [i32; 4],
 }
 
 impl Default for RenderSettings {
@@ -34,6 +37,7 @@ impl Default for RenderSettings {
             render_rgba: [true; 4],
             mipmap: 0.0,
             layer: 0,
+            channel_lightness: [0; 4],
         }
     }
 }
@@ -54,6 +58,9 @@ fn shader_settings(
             _ => 0,
         }; 4],
         texture_size: [size.0 as f32, size.1 as f32, size.2 as f32, 0.0],
+        channel_lightness: settings
+            .channel_lightness
+            .map(|v| v as f32 / 100.0),
     }
 }
 
@@ -347,7 +354,49 @@ impl TextureRenderer {
         render_height: u32,
         settings: &RenderSettings,
     ) -> wgpu::Texture {
-        // TODO: Is this more efficient using compute shaders?
+        let rgba_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("nutexb_wgpu RGBA Preview"),
+            size: wgpu::Extent3d {
+                width: render_width,
+                height: render_height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: RGBA_FORMAT,
+            usage: wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+
+        self.render_into_texture_2d_rgba(
+            device,
+            queue,
+            texture,
+            texture_dimension,
+            texture_size,
+            &rgba_texture,
+            settings,
+        );
+
+        rgba_texture
+    }
+
+    /// Render `texture` into an existing RGBA2D `destination` using `settings`.
+    ///
+    /// `destination` must use [RGBA_FORMAT] and have `RENDER_ATTACHMENT` usage.
+    pub fn render_into_texture_2d_rgba(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &wgpu::Texture,
+        texture_dimension: wgpu::TextureViewDimension,
+        texture_size: (u32, u32, u32),
+        destination: &wgpu::Texture,
+        settings: &RenderSettings,
+    ) {
         let texture_bind_group = self.create_bind_group(
             device,
             queue,
@@ -357,59 +406,34 @@ impl TextureRenderer {
             settings,
         );
 
-        // TODO: Support 3D.
-        let rgba_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d {
-                width: render_width,
-                height: render_height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2, // TODO: Convert 3d to 2d?
-            format: RGBA_FORMAT,
-            usage: wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
+        let rgba_texture_view = destination.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let rgba_texture_view = rgba_texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-        // Draw the texture to a second RGBA texture.
-        // This is inefficient but tests the RGBA conversion.
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Render Encoder"),
+            label: Some("nutexb_wgpu RGBA Preview Encoder"),
         });
 
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Render Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &rgba_texture_view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("nutexb_wgpu RGBA Preview Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &rgba_texture_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
 
-        draw_textured_triangle(&mut render_pass, &self.rgba_pipeline, &texture_bind_group);
+            draw_textured_triangle(&mut render_pass, &self.rgba_pipeline, &texture_bind_group);
+        }
 
-        drop(render_pass);
-
-        // Ensure the texture write happens before returning the texture.
-        // TODO: Reuse an existing queue to optimize converting many textures?
-        // Reusing a queue requires appropriate synchronization to ensure writes complete.
         queue.submit(std::iter::once(encoder.finish()));
-
-        rgba_texture
     }
 
     // TODO: Set the texture and settings separately?

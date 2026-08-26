@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## unreleased
 
+## 0.11.10 - 2026-08-26
+### Added
+* The Animations tab has a **Make character thrown** option for linking a victim model to an attacker. The victim's `rot` bone follows the attacker's `throw` bone while each model keeps its own animation slots.
+* The Nutexb Editor can adjust per-channel lightness with a live 3D model preview and save changes back to the file.
+
 ## 0.11.9 - 2026-08-25
 ### Added
 * Recolors can preview full alt folders, including meshes, skeletons, materials, and other model files, so remodels work as well as texture swaps.

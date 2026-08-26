@@ -139,6 +139,30 @@ impl RenderModel {
             .map(|(_, t, d)| (t, d))
     }
 
+    /// Replaces the texture with `file_name` and returns the previous texture if present.
+    ///
+    /// Call [RenderModel::recreate_materials] afterwards so materials sample the new texture.
+    pub fn replace_texture(
+        &mut self,
+        file_name: &str,
+        texture: wgpu::Texture,
+        dimension: wgpu::TextureViewDimension,
+    ) -> Option<(wgpu::Texture, wgpu::TextureViewDimension)> {
+        if let Some((_, old_texture, old_dimension)) =
+            self.textures.iter_mut().find(|(f, _, _)| f == file_name)
+        {
+            let previous = (
+                std::mem::replace(old_texture, texture),
+                std::mem::replace(old_dimension, dimension),
+            );
+            Some(previous)
+        } else {
+            self.textures
+                .push((file_name.to_string(), texture, dimension));
+            None
+        }
+    }
+
     /// The world space transform applied to this model when rendering.
     ///
     /// Defaults to [glam::Mat4::IDENTITY]. Use [RenderModel::set_model_transform]
@@ -149,6 +173,15 @@ impl RenderModel {
 
     pub fn model_transform(&self) -> glam::Mat4 {
         self.model_transform
+    }
+
+    /// Animated bone world transform in skeleton space (before [Self::model_transform]).
+    pub fn skeleton_bone_world_transform(&self, bone_index: usize) -> glam::Mat4 {
+        self.animation_transforms
+            .world_transforms
+            .get(bone_index)
+            .copied()
+            .unwrap_or(glam::Mat4::IDENTITY)
     }
 
     /// Replace the skeleton debug colors. `colors[i]` is the color for bone `i`.

@@ -1,6 +1,6 @@
 [package]
 name = "ssbh_editor"
-version = "0.11.9"
+version = "0.11.10"
 authors = ["SMG"]
 edition = "2024"
 description = "View, edit, and validate models for Smash Ultimate"
@@ -21,6 +21,7 @@ nutexb_wgpu = { path = "vendor/ssbh_wgpu/nutexb_wgpu" }
 ssbh_data = { version = "0.19.0", features = ["strum", "serde"] }
 strum = "0.24.1"
 nutexb = { git = "https://github.com/jam1garner/nutexb", rev = "7db7c08" }
+image_dds = "0.7.2"
 octocrab = "0.49.7"
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread"] }
 open = "5.2.0"

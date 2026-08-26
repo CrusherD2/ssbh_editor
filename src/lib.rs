@@ -457,6 +457,28 @@ pub struct SwingState {
     pub hidden_collisions: Vec<HashSet<u64>>,
 }
 
+/// Per-model throw victim linking: victim `rot` bone follows attacker's `throw` bone.
+#[derive(Default)]
+pub struct ThrownLinkState {
+    /// Per model index: `None` = not thrown, `Some(attacker_index)` = linked to attacker.
+    pub attacker_model: Vec<Option<usize>>,
+}
+
+impl ThrownLinkState {
+    pub fn on_model_removed(&mut self, removed_index: usize) {
+        self.attacker_model.remove(removed_index);
+        for attacker in &mut self.attacker_model {
+            if let Some(index) = attacker {
+                if *index == removed_index {
+                    *attacker = None;
+                } else if *index > removed_index {
+                    *index -= 1;
+                }
+            }
+        }
+    }
+}
+
 pub struct AnimationState {
     pub current_frame: f32,
     pub is_playing: bool,

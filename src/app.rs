@@ -1,5 +1,6 @@
 use crate::{
     AnimationIndex, AnimationSlot, AnimationState, CameraState, FileResult, RenderState,
+    ThrownLinkState,
     SwingState, Thumbnail,
     app::{
         anim_list::anim_list,
@@ -24,7 +25,7 @@ use crate::{
     editors::{
         Editor,
         matl::{matl_editor, preset_editor},
-        nutexb::nutexb_viewer,
+        nutexb::{lightness_preview_rgba8, nutexb_viewer},
     },
     load_model,
     log::AppLogger,
@@ -158,6 +159,7 @@ pub struct SsbhApp {
     pub default_thumbnails: Vec<Thumbnail>,
     pub animation_state: AnimationState,
     pub swing_state: SwingState,
+    pub thrown_link_state: ThrownLinkState,
 
     pub show_left_panel: bool,
     pub show_right_panel: bool,
@@ -173,6 +175,9 @@ pub struct SsbhApp {
     pub previous_viewport_height: f32,
 
     pub has_initialized_zoom_factor: bool,
+
+    /// Temporary model texture override while editing nutexb channel lightness.
+    pub nutexb_model_preview: Option<NutexbModelPreview>,
 }
 
 pub fn plasma_colormap(ui: &mut Ui) -> Response {
@@ -228,6 +233,9 @@ pub struct UiState {
 
 pub struct NutexbViewerState {
     pub rect: egui::Rect,
+    /// Tracks the previously opened `(folder_index, nutexb_index)` so preview
+    /// edits can be reset when switching files.
+    pub last_open: Option<(usize, usize)>,
 }
 
 impl Default for NutexbViewerState {
@@ -237,8 +245,22 @@ impl Default for NutexbViewerState {
                 min: egui::Pos2 { x: 0.0, y: 0.0 },
                 max: egui::Pos2 { x: 512.0, y: 512.0 },
             },
+            last_open: None,
         }
     }
+}
+
+/// Live GPU preview of channel lightness on the 3D model.
+///
+/// While active, the model samples an RGBA blit of the original texture with
+/// lightness applied. The Nutexb Viewer still samples `original` so shader
+/// lightness is not applied twice.
+pub struct NutexbModelPreview {
+    pub folder_index: usize,
+    pub file_name: String,
+    pub original: (wgpu::Texture, wgpu::TextureViewDimension),
+    pub preview: wgpu::Texture,
+    pub last_lightness: [i32; 4],
 }
 
 #[derive(Default)]
@@ -470,6 +492,10 @@ impl SsbhApp {
             .hidden_collisions
             .extend(std::iter::repeat_n(HashSet::new(), new_models.len()));
 
+        self.thrown_link_state
+            .attacker_model
+            .extend(std::iter::repeat_n(None, new_models.len()));
+
         for (path, model) in new_models {
             let model_state = load_model(path, model);
             self.models.push(model_state);
@@ -536,6 +562,7 @@ impl SsbhApp {
         self.animation_state.animations = Vec::new();
         self.swing_state.selected_swing_folders = Vec::new();
         self.swing_state.hidden_collisions = Vec::new();
+        self.thrown_link_state = ThrownLinkState::default();
         self.camera_state.anim_path = None;
         self.render_actions.push_back(RenderAction::UpdateCamera);
         self.ui_state.move_tool.exit_edit();
@@ -1140,18 +1167,57 @@ impl SsbhApp {
                 file_changed = true;
             }
 
-            if let Some(nutexb_index) = self.ui_state.open_nutexb
-                && let Some((name, Some(nutexb))) = model.model.nutexbs.get(nutexb_index)
-                && !nutexb_viewer(
-                    ctx,
-                    &folder_editor_title(&model.folder_path, name),
-                    &mut self.ui_state.nutexb,
-                    nutexb,
-                    &mut render_state.texture_render_settings,
-                )
-            {
-                // Close the window.
-                self.ui_state.open_nutexb = None;
+            if let Some(nutexb_index) = self.ui_state.open_nutexb {
+                let folder_path = model.folder_path.clone();
+                let file_name = model
+                    .model
+                    .nutexbs
+                    .get(nutexb_index)
+                    .map(|(name, _)| name.clone());
+
+                let open_key = (folder_index, nutexb_index);
+                if self.ui_state.nutexb.last_open != Some(open_key) {
+                    // Reset preview-only edits when switching textures.
+                    render_state.texture_render_settings.channel_lightness = [0; 4];
+                    render_state.texture_render_settings.mipmap = 0.0;
+                    render_state.texture_render_settings.layer = 0;
+                    self.ui_state.nutexb.last_open = Some(open_key);
+                }
+
+                let response = file_name.as_ref().and_then(|file_name| {
+                    let (_, nutexb) = model.model.nutexbs.get_mut(nutexb_index)?;
+                    let nutexb = nutexb.as_mut()?;
+                    Some(nutexb_viewer(
+                        ctx,
+                        &folder_editor_title(&folder_path, file_name),
+                        &mut self.ui_state.nutexb,
+                        nutexb,
+                        &mut render_state.texture_render_settings,
+                        &folder_path,
+                        file_name,
+                    ))
+                });
+
+                if let Some(response) = response {
+                    if response.changed {
+                        // Full model reload recreates textures; drop the live preview.
+                        self.nutexb_model_preview = None;
+                        self.render_actions.push_back(RenderAction::Model(
+                            RenderModelAction::Update(folder_index),
+                        ));
+                        self.should_update_thumbnails = true;
+                        file_changed = true;
+                    }
+
+                    if let Some(changed) = model.changed.nutexbs.get_mut(nutexb_index) {
+                        response.set_changed(changed);
+                    }
+
+                    if !response.open {
+                        self.ui_state.open_nutexb = None;
+                        self.ui_state.nutexb.last_open = None;
+                    }
+                }
             }
         }
 
@@ -1266,6 +1332,8 @@ impl SsbhApp {
                 if let Some(folder_to_remove) = folder_to_remove {
                     if self.models.get(folder_to_remove).is_some() {
                         self.ui_state.move_tool.on_model_removed(folder_to_remove);
+                        self.thrown_link_state
+                            .on_model_removed(folder_to_remove);
                         self.models.remove(folder_to_remove);
                     }
                     self.render_actions
@@ -1431,7 +1499,7 @@ impl SsbhApp {
     }
 
     pub fn get_nutexb_to_render<'a>(
-        &self,
+        &'a self,
         render_models: &'a [RenderModel],
     ) -> Option<(
         &'a wgpu::Texture,
@@ -1444,6 +1512,28 @@ impl SsbhApp {
 
         // Assume file names are unique, so use the name instead of the index.
         let (name, _) = model.model.nutexbs.get(self.ui_state.open_nutexb?)?;
+
+        // Prefer the original texture while a lightness preview is installed on the model,
+        // so the Nutexb Viewer shader can apply lightness without doubling it.
+        if let Some(preview) = &self.nutexb_model_preview
+            && preview.folder_index == folder_index
+            && preview.file_name == *name
+        {
+            let (texture, dim) = &preview.original;
+            return Some((
+                texture,
+                dim,
+                (
+                    texture.width(),
+                    texture.height(),
+                    if *dim == wgpu::TextureViewDimension::D3 {
+                        texture.depth_or_array_layers()
+                    } else {
+                        1
+                    },
+                ),
+            ));
+        }
 
         render_model.get_texture(name).map(|(texture, dim)| {
             (
@@ -1460,6 +1550,188 @@ impl SsbhApp {
                 ),
             )
         })
+    }
+
+    /// Live-update the 3D model textures to match Nutexb Viewer channel lightness.
+    fn update_nutexb_model_lightness_preview(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        render_state: &mut RenderState,
+    ) {
+        let Some(folder_index) = self.ui_state.selected_folder_index else {
+            self.clear_nutexb_model_preview(device, render_state);
+            return;
+        };
+        let Some(nutexb_index) = self.ui_state.open_nutexb else {
+            self.clear_nutexb_model_preview(device, render_state);
+            return;
+        };
+
+        let lightness = render_state.texture_render_settings.channel_lightness;
+
+        let preview_info = {
+            let Some(model) = self.models.get(folder_index) else {
+                self.clear_nutexb_model_preview(device, render_state);
+                return;
+            };
+            let Some((file_name, Some(nutexb))) = model.model.nutexbs.get(nutexb_index) else {
+                self.clear_nutexb_model_preview(device, render_state);
+                return;
+            };
+            let is_2d = nutexb.footer.depth <= 1 && nutexb.footer.layer_count <= 1;
+            let matl_entries = model.model.find_matl().map(|m| m.entries.clone());
+            (file_name.clone(), is_2d, matl_entries, nutexb.clone())
+        };
+        let (file_name, is_2d, matl_entries, nutexb) = preview_info;
+
+        let preview_matches = self
+            .nutexb_model_preview
+            .as_ref()
+            .is_some_and(|p| p.folder_index == folder_index && p.file_name == file_name);
+
+        if !is_2d || lightness == [0; 4] {
+            if preview_matches {
+                self.clear_nutexb_model_preview(device, render_state);
+            }
+            return;
+        }
+
+        if !preview_matches {
+            self.clear_nutexb_model_preview(device, render_state);
+        }
+
+        let needs_upload = self
+            .nutexb_model_preview
+            .as_ref()
+            .map(|p| p.last_lightness != lightness)
+            .unwrap_or(true);
+
+        if !needs_upload {
+            return;
+        }
+
+        // Same decode + lightness math as File > Save, uploaded as uncompressed RGBA
+        // with matching sRGB-ness so the model matches the applied result.
+        let (rgba, width, height, format) = match lightness_preview_rgba8(&nutexb, lightness) {
+            Ok(v) => v,
+            Err(e) => {
+                log::error!("Failed to build nutexb lightness preview: {e}");
+                return;
+            }
+        };
+
+        let Some(render_model) = render_state.render_models.get_mut(folder_index) else {
+            return;
+        };
+
+        let preview_texture = if let Some(preview) = &self.nutexb_model_preview {
+            preview.preview.clone()
+        } else {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Nutexb Lightness Model Preview"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                // Allow the model to sample with either sRGB or non-sRGB views.
+                view_formats: &[format.add_srgb_suffix(), format.remove_srgb_suffix()],
+            })
+        };
+
+        // COPY_BYTES_PER_ROW_ALIGNMENT is 256.
+        let unpadded_bytes_per_row = 4 * width;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_bytes_per_row = unpadded_bytes_per_row.div_ceil(align) * align;
+        let padded = if padded_bytes_per_row == unpadded_bytes_per_row {
+            rgba
+        } else {
+            let mut padded =
+                vec![0u8; (padded_bytes_per_row * height) as usize];
+            for y in 0..height as usize {
+                let src = y * unpadded_bytes_per_row as usize;
+                let dst = y * padded_bytes_per_row as usize;
+                padded[dst..dst + unpadded_bytes_per_row as usize]
+                    .copy_from_slice(&rgba[src..src + unpadded_bytes_per_row as usize]);
+            }
+            padded
+        };
+
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &preview_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &padded,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_bytes_per_row),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        if self.nutexb_model_preview.is_none() {
+            let previous = render_model.replace_texture(
+                &file_name,
+                preview_texture.clone(),
+                wgpu::TextureViewDimension::D2,
+            );
+            if let Some(matl_entries) = matl_entries.as_ref() {
+                render_model.recreate_materials(device, matl_entries, &render_state.shared_data);
+            }
+
+            if let Some(original) = previous {
+                self.nutexb_model_preview = Some(NutexbModelPreview {
+                    folder_index,
+                    file_name,
+                    original,
+                    preview: preview_texture,
+                    last_lightness: lightness,
+                });
+            }
+        } else if let Some(preview) = &mut self.nutexb_model_preview {
+            preview.last_lightness = lightness;
+        }
+    }
+
+    fn clear_nutexb_model_preview(
+        &mut self,
+        device: &wgpu::Device,
+        render_state: &mut RenderState,
+    ) {
+        let Some(preview) = self.nutexb_model_preview.take() else {
+            return;
+        };
+
+        let matl_entries = self
+            .models
+            .get(preview.folder_index)
+            .and_then(|m| m.model.find_matl())
+            .map(|m| m.entries.clone());
+
+        if let Some(render_model) = render_state.render_models.get_mut(preview.folder_index) {
+            render_model.replace_texture(
+                &preview.file_name,
+                preview.original.0,
+                preview.original.1,
+            );
+            if let Some(matl_entries) = matl_entries.as_ref() {
+                render_model.recreate_materials(device, matl_entries, &render_state.shared_data);
+            }
+        }
     }
 }
 
@@ -1512,6 +1784,8 @@ impl eframe::App for SsbhApp {
         // Always update the frame times even if no animation is playing.
         // This avoids skipping when resuming playback.
         self.animation_state.previous_frame_start = current_frame_start;
+
+        self.update_nutexb_model_lightness_preview(device, queue, render_state);
 
         if let Some((texture, dimension, size)) =
             self.get_nutexb_to_render(&render_state.render_models)

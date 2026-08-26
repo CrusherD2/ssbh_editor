@@ -1,6 +1,6 @@
 use ssbh_wgpu::{
     CameraTransforms, SsbhRenderer,
-    animation::{AnimatedBone, camera::animate_camera},
+    animation::{AnimatedBone, AnimationTransforms, camera::animate_camera, animate_skel_inner},
 };
 
 use crate::{CameraState, CameraValues, RenderState};
@@ -158,56 +158,169 @@ impl SsbhApp {
     }
 
     pub fn animate_models(&mut self, queue: &wgpu::Queue, render_state: &mut RenderState) {
+        let animate_helper_bones = self.animation_state.animate_helper_bones;
+        let animate_swing_bones = self.animation_state.animate_swing_bones;
+
         for ((render_model, model), model_animations) in render_state
             .render_models
             .iter_mut()
             .zip(self.models.iter())
             .zip(self.animation_state.animations.iter())
         {
-            // Only render enabled animations.
-            let animations = model_animations
-                .iter()
-                .filter(|anim_slot| anim_slot.is_enabled)
-                .filter_map(|anim_slot| {
-                    anim_slot
-                        .animation
-                        .and_then(|anim_index| anim_index.get_animation(&self.models))
-                        .and_then(|(_, a)| a.as_ref())
-                });
+            let animations = enabled_animations(model_animations, &self.models);
 
-            let animate_helper_bones = self.animation_state.animate_helper_bones;
-            let animate_swing_bones = self.animation_state.animate_swing_bones;
             render_model.apply_anims_with_skel_edit(
                 queue,
                 animations,
-                model
-                    .model
-                    .skels
-                    .iter()
-                    .find(|(f, _)| f == "model.nusktb")
-                    .and_then(|(_, m)| m.as_ref()),
-                model
-                    .model
-                    .matls
-                    .iter()
-                    .find(|(f, _)| f == "model.numatb")
-                    .and_then(|(_, m)| m.as_ref()),
-                if self.enable_helper_bones {
-                    model
-                        .model
-                        .hlpbs
-                        .iter()
-                        .find(|(f, _)| f == "model.nuhlpb")
-                        .and_then(|(_, m)| m.as_ref())
-                } else {
-                    None
-                },
+                model_skel(model),
+                model_matl(model),
+                model_hlpb(model, self.enable_helper_bones),
                 &render_state.shared_data,
                 self.animation_state.current_frame,
                 self.animation_state.should_loop,
                 |bones| skip_prefixed_bone_anims(bones, animate_helper_bones, animate_swing_bones),
             );
         }
+
+        let thrown_targets = self.collect_thrown_targets(render_state);
+        for (victim_index, target_world) in thrown_targets {
+            let Some(victim_render) = render_state.render_models.get_mut(victim_index) else {
+                continue;
+            };
+            let Some(victim_model) = self.models.get(victim_index) else {
+                continue;
+            };
+            let Some(victim_skel) = victim_model.model.find_skel() else {
+                continue;
+            };
+            let Some(rot_index) = bone_index(victim_render, THROWN_VICTIM_BONE) else {
+                continue;
+            };
+
+            let model_animations = match self.animation_state.animations.get(victim_index) {
+                Some(anims) => anims,
+                None => continue,
+            };
+            let animations = enabled_animations(model_animations, &self.models);
+
+            victim_render.apply_anims_with_skel_edit(
+                queue,
+                animations,
+                Some(victim_skel),
+                model_matl(victim_model),
+                model_hlpb(victim_model, self.enable_helper_bones),
+                &render_state.shared_data,
+                self.animation_state.current_frame,
+                self.animation_state.should_loop,
+                |bones| {
+                    constrain_bone_to_world(bones, victim_skel, rot_index, target_world);
+                    skip_prefixed_bone_anims(bones, animate_helper_bones, animate_swing_bones)
+                },
+            );
+        }
+    }
+
+    fn collect_thrown_targets(&self, render_state: &RenderState) -> Vec<(usize, glam::Mat4)> {
+        self.thrown_link_state
+            .attacker_model
+            .iter()
+            .enumerate()
+            .filter_map(|(victim_index, attacker_index)| {
+                let attacker_index = (*attacker_index)?;
+                let attacker_render = render_state.render_models.get(attacker_index)?;
+                let victim_render = render_state.render_models.get(victim_index)?;
+
+                let throw_index = bone_index(attacker_render, THROWN_ATTACKER_BONE)?;
+                let _rot_index = bone_index(victim_render, THROWN_VICTIM_BONE)?;
+
+                let attacker_throw = attacker_render.skeleton_bone_world_transform(throw_index);
+                let scene = attacker_render.model_transform() * attacker_throw;
+                let victim_target = victim_render.model_transform().inverse() * scene;
+
+                Some((victim_index, victim_target))
+            })
+            .collect()
+    }
+}
+
+const THROWN_VICTIM_BONE: &str = "rot";
+const THROWN_ATTACKER_BONE: &str = "throw";
+
+fn enabled_animations<'a>(
+    model_animations: &'a [crate::AnimationSlot],
+    models: &'a [crate::ModelFolderState],
+) -> impl Iterator<Item = &'a ssbh_data::anim_data::AnimData> + Clone {
+    model_animations
+        .iter()
+        .filter(|anim_slot| anim_slot.is_enabled)
+        .filter_map(|anim_slot| {
+            anim_slot
+                .animation
+                .and_then(|anim_index| anim_index.get_animation(models))
+                .and_then(|(_, a)| a.as_ref())
+        })
+}
+
+fn model_skel(model: &crate::ModelFolderState) -> Option<&ssbh_data::skel_data::SkelData> {
+    model
+        .model
+        .skels
+        .iter()
+        .find(|(f, _)| f == "model.nusktb")
+        .and_then(|(_, m)| m.as_ref())
+}
+
+fn model_matl(model: &crate::ModelFolderState) -> Option<&ssbh_data::matl_data::MatlData> {
+    model
+        .model
+        .matls
+        .iter()
+        .find(|(f, _)| f == "model.numatb")
+        .and_then(|(_, m)| m.as_ref())
+}
+
+fn model_hlpb(
+    model: &crate::ModelFolderState,
+    enable_helper_bones: bool,
+) -> Option<&ssbh_data::hlpb_data::HlpbData> {
+    if !enable_helper_bones {
+        return None;
+    }
+
+    model
+        .model
+        .hlpbs
+        .iter()
+        .find(|(f, _)| f == "model.nuhlpb")
+        .and_then(|(_, m)| m.as_ref())
+}
+
+fn bone_index(render_model: &ssbh_wgpu::RenderModel, bone_name: &str) -> Option<usize> {
+    render_model
+        .bone_names()
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(bone_name))
+}
+
+fn constrain_bone_to_world(
+    bones: &mut [(usize, AnimatedBone)],
+    skel: &ssbh_data::skel_data::SkelData,
+    bone_index: usize,
+    target_world: glam::Mat4,
+) {
+    let mut sampled = AnimationTransforms::from_skel(skel);
+    animate_skel_inner(&mut sampled, bones, &skel.bones, None);
+
+    let parent_world = skel.bones[bone_index]
+        .parent_index
+        .map(|parent| sampled.world_transforms[parent as usize])
+        .unwrap_or(glam::Mat4::IDENTITY);
+
+    let local = parent_world.inverse() * target_world;
+    let (scale, rotation, translation) = local.to_scale_rotation_translation();
+
+    if let Some((_, bone)) = bones.iter_mut().find(|(i, _)| *i == bone_index) {
+        bone.set_current_trs(translation, rotation, scale);
     }
 }
 

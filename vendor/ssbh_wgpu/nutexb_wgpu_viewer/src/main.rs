@@ -75,6 +75,7 @@ impl State {
             render_rgba: [true; 4],
             mipmap,
             layer,
+            channel_lightness: [0; 4],
         };
 
         // Use the full texture width and height.
