@@ -1,5 +1,5 @@
 use crate::app::SsbhApp;
-use crate::model_folder::{AltInfo, ModelFolderState};
+use crate::model_folder::{AltInfo, FileChanged, ModelFolderState};
 use crate::AnimationState;
 use egui::{RichText, ScrollArea, Ui};
 use ssbh_wgpu::{swing::SwingPrc, ModelFolder};
@@ -232,8 +232,26 @@ fn apply_alt_files(model: &mut ModelFolderState, alt: &AltInfo) {
     let translation = model.model_translation;
     let rotation = model.model_rotation;
     let scale = model.model_scale;
+    let base_folder = model.folder_path.clone();
 
-    load_preview_folder(model, &alt.path);
+    let alt_model = ModelFolder::load_folder(&alt.path);
+    load_preview_folder(model, &base_folder);
+
+    for file_name in &alt.matching_files {
+        let base_path = base_folder.join(file_name);
+        let alt_path = alt.path.join(file_name);
+        if files_are_identical(&base_path, &alt_path) {
+            continue;
+        }
+        copy_model_file(&mut model.model, &alt_model, file_name);
+        mark_file_changed(&mut model.changed, &model.model, file_name);
+    }
+
+    let base_swing = base_folder.join("swing.prc");
+    let alt_swing = alt.path.join("swing.prc");
+    if alt_swing.is_file() && !files_are_identical(&base_swing, &alt_swing) {
+        model.swing_prc = SwingPrc::from_file(&alt_swing);
+    }
 
     model.model_translation = translation;
     model.model_rotation = rotation;
@@ -244,8 +262,9 @@ fn restore_base_files(model: &mut ModelFolderState) {
     let translation = model.model_translation;
     let rotation = model.model_rotation;
     let scale = model.model_scale;
+    let base_folder = model.folder_path.clone();
 
-    load_preview_folder(model, &model.folder_path.clone());
+    load_preview_folder(model, &base_folder);
 
     model.model_translation = translation;
     model.model_rotation = rotation;
@@ -255,8 +274,63 @@ fn restore_base_files(model: &mut ModelFolderState) {
 fn load_preview_folder(model: &mut ModelFolderState, path: &Path) {
     model.model = ModelFolder::load_folder(path);
     model.swing_prc = SwingPrc::from_file(path.join("swing.prc"));
-    model.changed = crate::model_folder::FileChanged::from_model(&model.model);
+    model.changed = FileChanged::from_model(&model.model);
     model.thumbnails.clear();
+}
+
+fn files_are_identical(path_a: &Path, path_b: &Path) -> bool {
+    match (std::fs::read(path_a), std::fs::read(path_b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn copy_model_file(merged: &mut ModelFolder, alt: &ModelFolder, file_name: &str) {
+    macro_rules! try_copy {
+        ($field:ident) => {
+            if let Some(entry) = alt.$field.iter().find(|(name, _)| name == file_name) {
+                if let Some(index) = merged.$field.iter().position(|(name, _)| name == file_name) {
+                    merged.$field[index] = (entry.0.clone(), entry.1.clone());
+                } else {
+                    merged.$field.push((entry.0.clone(), entry.1.clone()));
+                }
+                return;
+            }
+        };
+    }
+
+    try_copy!(meshes);
+    try_copy!(meshexes);
+    try_copy!(skels);
+    try_copy!(matls);
+    try_copy!(modls);
+    try_copy!(anims);
+    try_copy!(adjs);
+    try_copy!(hlpbs);
+    try_copy!(nutexbs);
+}
+
+fn mark_file_changed(changed: &mut FileChanged, model: &ModelFolder, file_name: &str) {
+    macro_rules! try_mark {
+        ($field:ident) => {
+            if let Some(index) = model.$field.iter().position(|(name, _)| name == file_name) {
+                if let Some(slot) = changed.$field.get_mut(index) {
+                    *slot = true;
+                }
+                return;
+            }
+        };
+    }
+
+    try_mark!(meshes);
+    try_mark!(meshexes);
+    try_mark!(skels);
+    try_mark!(matls);
+    try_mark!(modls);
+    try_mark!(anims);
+    try_mark!(adjs);
+    try_mark!(hlpbs);
+    try_mark!(nutexbs);
 }
 
 struct AnimSnapshot {
@@ -292,4 +366,30 @@ fn restore_animation(animation_state: &mut AnimationState, snapshot: AnimSnapsho
     animation_state.selected_folder = snapshot.selected_folder;
     animation_state.selected_slot = snapshot.selected_slot;
     animation_state.animations = snapshot.animations;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_are_identical_compares_contents() {
+        let temp_dir = std::env::temp_dir().join("ssbh_editor_alts_test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let file_a = temp_dir.join("a.txt");
+        let file_b = temp_dir.join("b.txt");
+        let file_c = temp_dir.join("c.txt");
+
+        std::fs::write(&file_a, b"same").unwrap();
+        std::fs::write(&file_b, b"same").unwrap();
+        std::fs::write(&file_c, b"different").unwrap();
+
+        assert!(files_are_identical(&file_a, &file_b));
+        assert!(!files_are_identical(&file_a, &file_c));
+        assert!(!files_are_identical(&file_a, &temp_dir.join("missing.txt")));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 }

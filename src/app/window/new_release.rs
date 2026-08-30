@@ -3,7 +3,9 @@ use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
 use crate::{
     horizontal_separator_empty,
-    update::{LatestReleaseInfo, UpdateDownload, UpdateDownloadStatus},
+    update::{
+        install_downloaded_update, LatestReleaseInfo, UpdateDownload, UpdateDownloadStatus,
+    },
 };
 
 pub fn new_release_window(
@@ -15,6 +17,7 @@ pub fn new_release_window(
     // The show update flag will be permanently false once closed.
     if let Some(new_release) = &release_info.new_release {
         let status = download.status();
+        let mut install_error = None;
         if matches!(status, UpdateDownloadStatus::Downloading { .. }) {
             ctx.request_repaint();
         }
@@ -38,9 +41,17 @@ pub fn new_release_window(
                         ui.label("Downloading update...");
                     }
                     UpdateDownloadStatus::Completed { path, .. } => {
-                        ui.label("Update downloaded. Close SSBH Editor and run this file:");
+                        ui.label("Update downloaded.");
                         ui.monospace(path.display().to_string());
                         ui.horizontal(|ui| {
+                            if ui.button("Install Update").clicked() {
+                                match install_downloaded_update(path) {
+                                    Ok(()) => {
+                                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                    }
+                                    Err(message) => install_error = Some(message),
+                                }
+                            }
                             if ui.button("Open Folder").clicked()
                                 && let Some(folder) = path.parent()
                                 && let Err(e) = open::that(folder)
@@ -48,6 +59,10 @@ pub fn new_release_window(
                                 log::error!("Failed to open {folder:?}: {e}");
                             }
                         });
+                        ui.label(
+                            "Install Update replaces the current program and relaunches it. \
+                             SSBH Editor will close first.",
+                        );
                     }
                     UpdateDownloadStatus::Failed { message } => {
                         ui.label(message);
@@ -85,6 +100,10 @@ pub fn new_release_window(
                         CommonMarkViewer::new().show(ui, cache, release_notes);
                     }
                 });
+
+                if let Some(message) = install_error {
+                    ui.colored_label(egui::Color32::RED, message);
+                }
             });
     }
 }

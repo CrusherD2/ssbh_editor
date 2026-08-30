@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use log::{error, info};
 use octocrab::models::repos::Release;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
 };
@@ -278,6 +278,86 @@ fn download_update(tag: &str, url: &str) -> Result<PathBuf, String> {
         .map_err(|e| format!("Failed to read update download: {e}"))?;
     std::fs::write(&path, bytes).map_err(|e| format!("Failed to save update to {path:?}: {e}"))?;
     Ok(path)
+}
+
+/// Replace the running program with a downloaded update and relaunch it.
+///
+/// On Windows this writes a short PowerShell script, starts it, and expects the
+/// caller to exit so the script can swap the executables.
+pub fn install_downloaded_update(downloaded_path: &Path) -> Result<(), String> {
+    if !downloaded_path.is_file() {
+        return Err(format!(
+            "Couldn't find the downloaded update at {}.",
+            downloaded_path.display()
+        ));
+    }
+
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("Couldn't find the current program: {e}"))?;
+
+    #[cfg(windows)]
+    {
+        install_downloaded_update_windows(&current_exe, downloaded_path)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (current_exe, downloaded_path);
+        Err("Installing updates in place is only supported on Windows.".to_owned())
+    }
+}
+
+#[cfg(windows)]
+fn install_downloaded_update_windows(current_exe: &Path, downloaded_path: &Path) -> Result<(), String> {
+    let parent = current_exe
+        .parent()
+        .ok_or_else(|| "Couldn't determine where the current program is installed.".to_owned())?;
+    let script_path = parent.join(format!("ssbh_editor_install_{}.ps1", std::process::id()));
+    let pid = std::process::id();
+
+    let script = format!(
+        r#"$ErrorActionPreference = 'Stop'
+$pidToWait = {pid}
+while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {{
+    Start-Sleep -Milliseconds 300
+}}
+$target = '{target}'
+$source = '{source}'
+if (Test-Path -LiteralPath $target) {{
+    Remove-Item -LiteralPath $target -Force
+}}
+Move-Item -LiteralPath $source -Destination $target -Force
+Start-Process -FilePath $target
+Remove-Item -LiteralPath '{script}' -Force
+"#,
+        pid = pid,
+        target = escape_powershell_single_quoted_path(current_exe),
+        source = escape_powershell_single_quoted_path(downloaded_path),
+        script = escape_powershell_single_quoted_path(&script_path),
+    );
+
+    std::fs::write(&script_path, script)
+        .map_err(|e| format!("Failed to create update installer script: {e}"))?;
+
+    std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&script_path)
+        .spawn()
+        .map_err(|e| format!("Failed to start update installer: {e}"))?;
+
+    Ok(())
+}
+
+#[cfg(windows)]
+fn escape_powershell_single_quoted_path(path: &Path) -> String {
+    path.display().to_string().replace('\'', "''")
 }
 
 #[cfg(test)]

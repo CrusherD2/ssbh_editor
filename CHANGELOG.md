@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## unreleased
 
+## 0.11.11 - 2026-08-30
+### Added
+* The New Release window has an **Install Update** button on Windows. It replaces the current program with the downloaded update after you close the editor.
+
+### Fixed
+* Recolors now overlay changed files onto the loaded model instead of unloading everything. Identical files such as `model.numdlb` are left unchanged.
+
 ## 0.11.10 - 2026-08-26
 ### Added
 * The Animations tab has a **Make character thrown** option for linking a victim model to an attacker. The victim's `rot` bone follows the attacker's `throw` bone while each model keeps its own animation slots.
