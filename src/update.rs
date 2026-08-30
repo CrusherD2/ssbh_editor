@@ -236,11 +236,27 @@ fn get_changelog() -> reqwest::Result<String> {
 }
 
 fn windows_exe_download_url(release: &Release) -> Option<String> {
-    release
-        .assets
-        .iter()
-        .find(|asset| asset.name.eq_ignore_ascii_case("ssbh_editor.exe"))
-        .map(|asset| asset.browser_download_url.to_string())
+    #[cfg(windows)]
+    {
+        release
+            .assets
+            .iter()
+            .find(|asset| asset.name.eq_ignore_ascii_case("ssbh_editor.exe"))
+            .map(|asset| asset.browser_download_url.to_string())
+            .or_else(|| Some(release_asset_url(&release.tag_name, "ssbh_editor.exe")))
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = release;
+        None
+    }
+}
+
+fn release_asset_url(tag: &str, file_name: &str) -> String {
+    format!(
+        "https://github.com/CrusherD2/ssbh_editor/releases/download/{tag}/{file_name}"
+    )
 }
 
 fn update_download_path(tag: &str) -> Option<PathBuf> {
@@ -258,6 +274,38 @@ fn download_update(tag: &str, url: &str) -> Result<PathBuf, String> {
         return Ok(path);
     }
 
+    let exe_error = match try_download_exe(url, &path) {
+        Ok(()) => return Ok(path),
+        Err(message) => message,
+    };
+
+    #[cfg(windows)]
+    {
+        let zip_url = release_asset_url(tag, "ssbh_editor_win_x64.zip");
+        if url != zip_url {
+            let zip_path = path.with_extension("zip");
+            match try_download_exe(&zip_url, &zip_path) {
+                Ok(()) => match extract_exe_from_zip(&zip_path, &path) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(&zip_path);
+                        return Ok(path);
+                    }
+                    Err(message) => {
+                        let _ = std::fs::remove_file(&zip_path);
+                        return Err(message);
+                    }
+                },
+                Err(zip_error) => {
+                    return Err(format_download_error(&exe_error, Some(&zip_error)));
+                }
+            }
+        }
+    }
+
+    Err(format_download_error(&exe_error, None))
+}
+
+fn try_download_exe(url: &str, path: &Path) -> Result<(), String> {
     let client = reqwest::blocking::Client::builder()
         .user_agent(concat!("ssbh_editor/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -276,8 +324,77 @@ fn download_update(tag: &str, url: &str) -> Result<PathBuf, String> {
     let bytes = response
         .bytes()
         .map_err(|e| format!("Failed to read update download: {e}"))?;
-    std::fs::write(&path, bytes).map_err(|e| format!("Failed to save update to {path:?}: {e}"))?;
-    Ok(path)
+    std::fs::write(path, bytes).map_err(|e| format!("Failed to save update to {path:?}: {e}"))?;
+    Ok(())
+}
+
+fn format_download_error(primary: &str, secondary: Option<&str>) -> String {
+    let mut message = if primary.contains("HTTP 404") {
+        "The release files are still uploading. Wait a few minutes and try again.".to_owned()
+    } else {
+        primary.to_owned()
+    };
+
+    if let Some(secondary) = secondary {
+        if secondary.contains("HTTP 404") {
+            message.push_str(" The zip download is not available yet either.");
+        } else {
+            message.push_str(&format!(" Also tried the zip download: {secondary}"));
+        }
+    }
+
+    message
+}
+
+#[cfg(windows)]
+fn extract_exe_from_zip(zip_path: &Path, dest_exe: &Path) -> Result<(), String> {
+    let parent = zip_path
+        .parent()
+        .ok_or_else(|| "Couldn't determine where to extract the update.".to_owned())?;
+    let extract_dir = parent.join(format!("ssbh_editor_extract_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&extract_dir);
+
+    let script = format!(
+        r#"$ErrorActionPreference = 'Stop'
+Expand-Archive -LiteralPath '{zip}' -DestinationPath '{extract_dir}' -Force
+"#,
+        zip = escape_powershell_single_quoted_path(zip_path),
+        extract_dir = escape_powershell_single_quoted_path(&extract_dir),
+    );
+    let status = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .status()
+        .map_err(|e| format!("Failed to extract update zip: {e}"))?;
+    if !status.success() {
+        let _ = std::fs::remove_dir_all(&extract_dir);
+        return Err("Failed to extract update zip.".to_owned());
+    }
+
+    let extracted_exe = extract_dir.join("ssbh_editor.exe");
+    if !extracted_exe.is_file() {
+        let _ = std::fs::remove_dir_all(&extract_dir);
+        return Err("The downloaded zip did not contain ssbh_editor.exe.".to_owned());
+    }
+
+    if dest_exe.is_file() {
+        std::fs::remove_file(dest_exe)
+            .map_err(|e| format!("Failed to replace existing update file: {e}"))?;
+    }
+    std::fs::rename(&extracted_exe, dest_exe)
+        .map_err(|e| format!("Failed to move extracted update into place: {e}"))?;
+    let _ = std::fs::remove_dir_all(&extract_dir);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn extract_exe_from_zip(_zip_path: &Path, _dest_exe: &Path) -> Result<(), String> {
+    Err("Zip update extraction is only supported on Windows.".to_owned())
 }
 
 /// Replace the running program with a downloaded update and relaunch it.

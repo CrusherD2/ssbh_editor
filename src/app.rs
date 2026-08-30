@@ -866,12 +866,22 @@ impl SsbhApp {
             {
                 self.update_download.start_from_release(release);
             }
-            new_release_window(
+            if new_release_window(
                 ctx,
                 &mut self.release_info,
                 &mut self.markdown_cache,
                 &self.update_download,
-            );
+            ) {
+                let info = crate::update::check_for_updates_now();
+                if info.should_show_update {
+                    if self.preferences.auto_download_updates
+                        && let Some(release) = &info.new_release
+                    {
+                        self.update_download.start_from_release(release);
+                    }
+                    self.release_info = info;
+                }
+            }
         }
         update_status_window(ctx, &mut self.ui_state.update_status_message);
 

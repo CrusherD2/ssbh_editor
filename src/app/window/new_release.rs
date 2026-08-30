@@ -13,7 +13,9 @@ pub fn new_release_window(
     release_info: &mut LatestReleaseInfo,
     cache: &mut CommonMarkCache,
     download: &UpdateDownload,
-) {
+) -> bool {
+    let mut refresh = false;
+
     // The show update flag will be permanently false once closed.
     if let Some(new_release) = &release_info.new_release {
         let status = download.status();
@@ -79,9 +81,20 @@ pub fn new_release_window(
                                 }
                             } else {
                                 ui.add_enabled(false, egui::Button::new("Download Update"))
-                                    .on_hover_text("No Windows download is attached to this release.");
+                                    .on_hover_text(
+                                        "No Windows download is available for this release.",
+                                    );
+                            }
+                            if ui.button("Check Again").clicked() {
+                                refresh = true;
                             }
                         });
+                        if new_release.download_url.is_some() {
+                            ui.label(
+                                "If the download fails, the release files may still be uploading. \
+                                 Wait a few minutes and click Check Again.",
+                            );
+                        }
                     }
                 }
 
@@ -106,6 +119,8 @@ pub fn new_release_window(
                 }
             });
     }
+
+    refresh
 }
 
 pub fn update_status_window(ctx: &Context, message: &mut Option<String>) {

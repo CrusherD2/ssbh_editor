@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## unreleased
 
+## 0.11.13 - 2026-08-30
+### Fixed
+* The update download button no longer stays disabled while release files are still uploading to GitHub.
+* Update downloads now fall back to the Windows zip if the standalone exe is not available yet.
+
 ## 0.11.12 - 2026-08-30
 ### Changed
 * Test release to verify version bumping and the in-app update installer.
