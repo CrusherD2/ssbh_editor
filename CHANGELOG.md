@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## unreleased
 
+## 0.11.12 - 2026-08-30
+### Changed
+* Test release to verify version bumping and the in-app update installer.
+
 ## 0.11.11 - 2026-08-30
 ### Added
 * The New Release window has an **Install Update** button on Windows. It replaces the current program with the downloaded update after you close the editor.
