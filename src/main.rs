@@ -227,6 +227,7 @@ fn create_app(
         red_checkerboard,
         yellow_checkerboard,
         draw_bone_names: false,
+        draw_lighting_names: false,
         ui_state: UiState::default(),
         animation_state: AnimationState::default(),
         swing_state: SwingState::default(),

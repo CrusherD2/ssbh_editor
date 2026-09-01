@@ -13,6 +13,10 @@ pub mod floor_grid {
     include!(concat!(env!("OUT_DIR"), "/floor_grid.rs"));
 }
 #[allow(dead_code)]
+pub mod light_gizmo {
+    include!(concat!(env!("OUT_DIR"), "/light_gizmo.rs"));
+}
+#[allow(dead_code)]
 pub mod model {
     include!(concat!(env!("OUT_DIR"), "/model.rs"));
 }

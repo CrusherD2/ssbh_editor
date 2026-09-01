@@ -84,14 +84,30 @@ impl BoneNameRenderer {
         mvp: glam::Mat4,
         font_size: f32,
     ) {
-        // TODO: create buffers ahead of time to avoid per frame allocations?
+        let labels = models.iter().flat_map(|model| {
+            model
+                .bone_names_animated_world_transforms()
+                .map(|(name, transform)| (name.as_str(), transform.col(3).xyz()))
+        });
+        self.prepare_world_labels(device, queue, labels, width, height, mvp, font_size);
+    }
+
+    /// Prepare world-space labels such as bone or lighting names.
+    pub fn prepare_world_labels<'a>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        labels: impl IntoIterator<Item = (&'a str, glam::Vec3)>,
+        width: u32,
+        height: u32,
+        mvp: glam::Mat4,
+        font_size: f32,
+    ) {
         let mut bone_texts = Vec::new();
-        for model in models {
-            for (name, transform) in model.bone_names_animated_world_transforms() {
-                let bone_text =
-                    self.create_bone_text(name, transform, mvp, width, height, font_size);
-                bone_texts.push(bone_text);
-            }
+        for (name, position) in labels {
+            let transform = glam::Mat4::from_translation(position);
+            let bone_text = self.create_bone_text(name, transform, mvp, width, height, font_size);
+            bone_texts.push(bone_text);
         }
 
         let text_areas = bone_texts.iter().map(|b| TextArea {

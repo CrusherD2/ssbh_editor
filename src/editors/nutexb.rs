@@ -6,6 +6,20 @@ use nutexb::{NutexbFile, NutexbFormat};
 use nutexb_wgpu::RenderSettings;
 use std::path::Path;
 
+pub fn combine_lightness(general: i32, channel_lightness: [i32; 4]) -> [i32; 4] {
+    channel_lightness.map(|value| (value + general).clamp(-100, 100))
+}
+
+pub fn render_settings_with_lightness(
+    settings: &RenderSettings,
+    general_lightness: i32,
+) -> RenderSettings {
+    let mut settings = settings.clone();
+    settings.channel_lightness =
+        combine_lightness(general_lightness, settings.channel_lightness);
+    settings
+}
+
 pub fn nutexb_viewer(
     ctx: &egui::Context,
     title: &str,
@@ -26,7 +40,13 @@ pub fn nutexb_viewer(
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("Save").clicked() {
-                        match save_edited_nutexb(nutexb, settings, folder_name, file_name) {
+                        match save_edited_nutexb(
+                            nutexb,
+                            settings,
+                            &mut state.general_lightness,
+                            folder_name,
+                            file_name,
+                        ) {
                             Ok(did_edit) => {
                                 saved = true;
                                 changed |= did_edit;
@@ -135,6 +155,13 @@ pub fn nutexb_viewer(
             });
 
             ui.horizontal(|ui| {
+                ui.label("All");
+                ui.add(
+                    Slider::new(&mut state.general_lightness, -100..=100).text("Lightness"),
+                );
+            });
+
+            ui.horizontal(|ui| {
                 ui.label("R");
                 ui.add(
                     Slider::new(&mut settings.channel_lightness[0], -100..=100).text("Lightness"),
@@ -212,14 +239,17 @@ pub fn nutexb_viewer(
 fn save_edited_nutexb(
     nutexb: &mut NutexbFile,
     settings: &mut RenderSettings,
+    general_lightness: &mut i32,
     folder_name: &Path,
     file_name: &str,
 ) -> anyhow::Result<bool> {
     let mut did_edit = false;
 
-    if settings.channel_lightness != [0; 4] {
-        *nutexb = apply_channel_lightness(nutexb, settings.channel_lightness)?;
+    let combined = combine_lightness(*general_lightness, settings.channel_lightness);
+    if combined != [0; 4] {
+        *nutexb = apply_channel_lightness(nutexb, combined)?;
         settings.channel_lightness = [0; 4];
+        *general_lightness = 0;
         did_edit = true;
     }
 
@@ -450,5 +480,17 @@ fn format_name(format: NutexbFormat) -> &'static str {
         NutexbFormat::BC6Sfloat => "BC6Sfloat",
         NutexbFormat::BC7Unorm => "BC7Unorm",
         NutexbFormat::BC7Srgb => "BC7Srgb",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combine_lightness_adds_general_to_each_channel() {
+        assert_eq!(combine_lightness(10, [0, 5, -5, 0]), [10, 15, 5, 10]);
+        assert_eq!(combine_lightness(100, [50, 50, 50, 50]), [100, 100, 100, 100]);
+        assert_eq!(combine_lightness(-100, [-50, 0, 0, 0]), [-100, -100, -100, -100]);
     }
 }

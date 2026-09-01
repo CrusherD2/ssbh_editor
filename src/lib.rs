@@ -30,6 +30,7 @@ pub mod clipboard;
 pub mod editors;
 pub mod log;
 pub mod material;
+pub mod mod_config;
 pub mod model_folder;
 pub mod path;
 pub mod preferences;

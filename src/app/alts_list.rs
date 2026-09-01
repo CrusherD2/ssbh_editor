@@ -1,4 +1,8 @@
 use crate::app::SsbhApp;
+use crate::mod_config::{
+    effective_file_names, find_mod_root, load_mod_config, load_model_folder_with_config,
+    SlotFileResolver,
+};
 use crate::model_folder::{AltInfo, FileChanged, ModelFolderState};
 use crate::AnimationState;
 use egui::{RichText, ScrollArea, Ui};
@@ -86,7 +90,7 @@ pub fn alts_list(app: &mut SsbhApp, ui: &mut Ui) {
                 if ui
                     .button("🔍 Look for Recolors")
                     .on_hover_text(
-                        "Search sibling folders. Selecting an alt loads its textures and model files for this character only.",
+                        "Search sibling folders. Uses config.json shared files when present. Selecting an alt overlays its changed files onto the loaded model.",
                     )
                     .clicked()
                 {
@@ -158,8 +162,15 @@ pub fn extract_alt_name(folder_path: &Path) -> Option<String> {
 
 fn find_alts(base_folder_path: &Path, base_alt_name: &str) -> Vec<AltInfo> {
     let mut alts = Vec::new();
+    let mod_root = find_mod_root(base_folder_path);
+    let config = mod_root.as_ref().and_then(|root| load_mod_config(root));
 
-    let matching_files = list_shared_files(base_folder_path, base_folder_path);
+    let matching_files = list_effective_shared_files(
+        base_folder_path,
+        base_folder_path,
+        mod_root.as_deref(),
+        config.as_ref(),
+    );
     if !matching_files.is_empty() {
         alts.push(AltInfo {
             name: base_alt_name.to_string(),
@@ -186,7 +197,12 @@ fn find_alts(base_folder_path: &Path, base_alt_name: &str) -> Vec<AltInfo> {
                 continue;
             }
 
-            let matching_files = list_shared_files(base_folder_path, &path);
+            let matching_files = list_effective_shared_files(
+                base_folder_path,
+                &path,
+                mod_root.as_deref(),
+                config.as_ref(),
+            );
             if !matching_files.is_empty() {
                 alts.push(AltInfo {
                     name: alt_name,
@@ -201,31 +217,27 @@ fn find_alts(base_folder_path: &Path, base_alt_name: &str) -> Vec<AltInfo> {
     alts
 }
 
-fn list_shared_files(base_path: &Path, alt_path: &Path) -> Vec<String> {
-    let mut matching_files = Vec::new();
-
-    let Ok(base_entries) = std::fs::read_dir(base_path) else {
-        return matching_files;
-    };
-
-    for base_entry in base_entries.flatten() {
-        let base_file_path = base_entry.path();
-        if !base_file_path.is_file() {
-            continue;
-        }
-        let Some(file_name) = base_file_path.file_name() else {
-            continue;
-        };
-        let alt_file_path = alt_path.join(file_name);
-        if alt_file_path.is_file()
-            && let Some(name_str) = file_name.to_str()
-        {
-            matching_files.push(name_str.to_string());
-        }
-    }
-
+fn list_effective_shared_files(
+    base_path: &Path,
+    alt_path: &Path,
+    mod_root: Option<&Path>,
+    config: Option<&crate::mod_config::ModConfig>,
+) -> Vec<String> {
+    let base_names = effective_file_names(base_path, mod_root, config);
+    let alt_names = effective_file_names(alt_path, mod_root, config);
+    let mut matching_files: Vec<_> = base_names.intersection(&alt_names).cloned().collect();
     matching_files.sort();
     matching_files
+}
+
+fn slot_resolver<'a>(
+    mod_root: Option<&'a Path>,
+    config: Option<&'a crate::mod_config::ModConfig>,
+    folder_path: &Path,
+) -> Option<SlotFileResolver> {
+    let mod_root = mod_root?;
+    let config = config?;
+    SlotFileResolver::new(mod_root, folder_path, config)
 }
 
 fn apply_alt_files(model: &mut ModelFolderState, alt: &AltInfo) {
@@ -233,13 +245,21 @@ fn apply_alt_files(model: &mut ModelFolderState, alt: &AltInfo) {
     let rotation = model.model_rotation;
     let scale = model.model_scale;
     let base_folder = model.folder_path.clone();
+    let mod_root = find_mod_root(&base_folder);
+    let config = mod_root.as_ref().and_then(|root| load_mod_config(root));
+    let base_resolver = slot_resolver(mod_root.as_deref(), config.as_ref(), &base_folder);
+    let alt_resolver = slot_resolver(mod_root.as_deref(), config.as_ref(), &alt.path);
 
-    let alt_model = ModelFolder::load_folder(&alt.path);
-    load_preview_folder(model, &base_folder);
+    let alt_model = load_model_folder_with_config(&alt.path, alt_resolver.as_ref());
+    load_preview_folder(model, &base_folder, base_resolver.as_ref());
 
     for file_name in &alt.matching_files {
-        let base_path = base_folder.join(file_name);
-        let alt_path = alt.path.join(file_name);
+        let Some(base_path) = resolve_slot_file(&base_folder, base_resolver.as_ref(), file_name) else {
+            continue;
+        };
+        let Some(alt_path) = resolve_slot_file(&alt.path, alt_resolver.as_ref(), file_name) else {
+            continue;
+        };
         if files_are_identical(&base_path, &alt_path) {
             continue;
         }
@@ -247,8 +267,10 @@ fn apply_alt_files(model: &mut ModelFolderState, alt: &AltInfo) {
         mark_file_changed(&mut model.changed, &model.model, file_name);
     }
 
-    let base_swing = base_folder.join("swing.prc");
-    let alt_swing = alt.path.join("swing.prc");
+    let base_swing = resolve_slot_file(&base_folder, base_resolver.as_ref(), "swing.prc")
+        .unwrap_or_else(|| base_folder.join("swing.prc"));
+    let alt_swing = resolve_slot_file(&alt.path, alt_resolver.as_ref(), "swing.prc")
+        .unwrap_or_else(|| alt.path.join("swing.prc"));
     if alt_swing.is_file() && !files_are_identical(&base_swing, &alt_swing) {
         model.swing_prc = SwingPrc::from_file(&alt_swing);
     }
@@ -263,19 +285,42 @@ fn restore_base_files(model: &mut ModelFolderState) {
     let rotation = model.model_rotation;
     let scale = model.model_scale;
     let base_folder = model.folder_path.clone();
+    let mod_root = find_mod_root(&base_folder);
+    let config = mod_root.as_ref().and_then(|root| load_mod_config(root));
+    let base_resolver = slot_resolver(mod_root.as_deref(), config.as_ref(), &base_folder);
 
-    load_preview_folder(model, &base_folder);
+    load_preview_folder(model, &base_folder, base_resolver.as_ref());
 
     model.model_translation = translation;
     model.model_rotation = rotation;
     model.model_scale = scale;
 }
 
-fn load_preview_folder(model: &mut ModelFolderState, path: &Path) {
-    model.model = ModelFolder::load_folder(path);
-    model.swing_prc = SwingPrc::from_file(path.join("swing.prc"));
+fn load_preview_folder(
+    model: &mut ModelFolderState,
+    path: &Path,
+    resolver: Option<&SlotFileResolver>,
+) {
+    model.model = load_model_folder_with_config(path, resolver);
+    model.swing_prc = resolver
+        .and_then(|resolver| resolver.resolve_file("swing.prc"))
+        .and_then(|path| SwingPrc::from_file(path))
+        .or_else(|| SwingPrc::from_file(path.join("swing.prc")));
     model.changed = FileChanged::from_model(&model.model);
     model.thumbnails.clear();
+}
+
+fn resolve_slot_file(
+    folder: &Path,
+    resolver: Option<&SlotFileResolver>,
+    file_name: &str,
+) -> Option<PathBuf> {
+    if let Some(resolver) = resolver {
+        resolver.resolve_file(file_name)
+    } else {
+        let local = folder.join(file_name);
+        local.is_file().then_some(local)
+    }
 }
 
 fn files_are_identical(path_a: &Path, path_b: &Path) -> bool {

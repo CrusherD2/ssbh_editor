@@ -87,8 +87,9 @@ fn vs_bone(in: VertexInput) -> VertexOutput {
 
         let bone_pos = world_transform * vec4(0.0, 0.0, 0.0, 1.0);
 
-        // Keep a constant size in pixels on screen.
-        let scale_factor = distance(bone_pos.xyz, camera.camera_pos.xyz) * 0.0025;
+        // Keep a constant size in pixels on screen. Smaller than the old octahedral joints
+        // so the nodes read as Blender-style stick endpoints.
+        let scale_factor = distance(bone_pos.xyz, camera.camera_pos.xyz) * 0.0015;
         let position = vec4(in.position.xyz * scale_factor, 1.0);
 
         out.clip_position = camera.mvp_matrix * world_transform * position;
@@ -104,16 +105,11 @@ fn vs_joint(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     if bone_index >= 0 && bone_index < 512 {
         let world_transform = bone_world_transform(bone_index);
-        let bone_pos = world_transform * vec4(0.0, 0.0, 0.0, 1.0);
-
-        // Keep a constant size in pixels on screen.
-        // Only scale the ends of the joint without affecting the height.
-        let scale_factor = distance(bone_pos.xyz, camera.camera_pos.xyz) * 0.005;
-        let position = vec4(in.position.xyz * vec3(scale_factor, 1.0, scale_factor), 1.0);
+        let position = vec4(in.position.xyz, 1.0);
 
         out.clip_position = camera.mvp_matrix * world_transform * position;
         out.position = in.position;
-        out.normal = world_transform * vec4(in.normal.xyz, 0.0);
+        out.normal = vec4(0.0, 1.0, 0.0, 0.0);
     }
     return out;
 }
@@ -126,6 +122,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let bone_index = per_bone.indices.x;
     if bone_index >= 0 && bone_index < 512 {
         color = bone_colors.colors[bone_index].xyz * shading;
+    }
+    return vec4(pow(color, vec3(2.2)), 1.0);
+}
+
+@fragment
+fn fs_stick(in: VertexOutput) -> @location(0) vec4<f32> {
+    var color = vec3(0.0);
+    let bone_index = per_bone.indices.x;
+    if bone_index >= 0 && bone_index < 512 {
+        color = bone_colors.colors[bone_index].xyz;
     }
     return vec4(pow(color, vec3(2.2)), 1.0);
 }

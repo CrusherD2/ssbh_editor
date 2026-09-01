@@ -25,7 +25,7 @@ use crate::{
     editors::{
         Editor,
         matl::{matl_editor, preset_editor},
-        nutexb::{lightness_preview_rgba8, nutexb_viewer},
+        nutexb::{combine_lightness, lightness_preview_rgba8, nutexb_viewer, render_settings_with_lightness},
     },
     load_model,
     log::AppLogger,
@@ -150,6 +150,7 @@ pub struct SsbhApp {
     pub yellow_checkerboard: egui::TextureId,
 
     pub draw_bone_names: bool,
+    pub draw_lighting_names: bool,
     pub enable_helper_bones: bool,
 
     pub ui_state: UiState,
@@ -236,6 +237,8 @@ pub struct NutexbViewerState {
     /// Tracks the previously opened `(folder_index, nutexb_index)` so preview
     /// edits can be reset when switching files.
     pub last_open: Option<(usize, usize)>,
+    /// Lightness offset applied to all channels before per-channel adjustments.
+    pub general_lightness: i32,
 }
 
 impl Default for NutexbViewerState {
@@ -246,6 +249,7 @@ impl Default for NutexbViewerState {
                 max: egui::Pos2 { x: 512.0, y: 512.0 },
             },
             last_open: None,
+            general_lightness: 0,
         }
     }
 }
@@ -720,6 +724,7 @@ impl SsbhApp {
                 height,
                 scale_factor,
                 draw_bone_names: self.draw_bone_names,
+                draw_lighting_names: self.draw_lighting_names,
                 mvp_matrix,
                 hidden_collisions: self.swing_state.hidden_collisions.clone(),
             },
@@ -802,6 +807,7 @@ impl SsbhApp {
             &mut render_state.skinning_settings,
             &mut self.ui_state.render_settings_open,
             &mut self.draw_bone_names,
+            &mut self.draw_lighting_names,
             &mut self.enable_helper_bones,
         );
         if self.ui_state.render_settings_open {
@@ -1189,6 +1195,7 @@ impl SsbhApp {
                 if self.ui_state.nutexb.last_open != Some(open_key) {
                     // Reset preview-only edits when switching textures.
                     render_state.texture_render_settings.channel_lightness = [0; 4];
+                    self.ui_state.nutexb.general_lightness = 0;
                     render_state.texture_render_settings.mipmap = 0.0;
                     render_state.texture_render_settings.layer = 0;
                     self.ui_state.nutexb.last_open = Some(open_key);
@@ -1578,7 +1585,10 @@ impl SsbhApp {
             return;
         };
 
-        let lightness = render_state.texture_render_settings.channel_lightness;
+        let lightness = combine_lightness(
+            self.ui_state.nutexb.general_lightness,
+            render_state.texture_render_settings.channel_lightness,
+        );
 
         let preview_info = {
             let Some(model) = self.models.get(folder_index) else {
@@ -1806,7 +1816,10 @@ impl eframe::App for SsbhApp {
                 texture,
                 *dimension,
                 size,
-                &render_state.texture_render_settings,
+                &render_settings_with_lightness(
+                    &render_state.texture_render_settings,
+                    self.ui_state.nutexb.general_lightness,
+                ),
             );
         }
 
@@ -2035,6 +2048,7 @@ struct ViewportCallback {
     height: f32,
     scale_factor: f32,
     draw_bone_names: bool,
+    draw_lighting_names: bool,
     mvp_matrix: glam::Mat4,
     hidden_collisions: Vec<HashSet<u64>>,
 }
@@ -2057,12 +2071,29 @@ impl CallbackTrait for ViewportCallback {
             &state.model_render_options,
         );
 
-        // TODO: Make the font size configurable.
-        if state.model_render_options.draw_bones && self.draw_bone_names {
-            state.bone_name_renderer.prepare(
+        let draw_bone_labels =
+            state.model_render_options.draw_bones && self.draw_bone_names;
+        let draw_light_labels = state.model_render_options.draw_lighting_vectors
+            && self.draw_lighting_names;
+        if draw_bone_labels || draw_light_labels {
+            let mut labels = Vec::new();
+            if draw_bone_labels {
+                for model in &state.render_models {
+                    for (name, transform) in model.bone_world_transforms() {
+                        labels.push((name, transform.col(3).truncate()));
+                    }
+                }
+            }
+            if draw_light_labels {
+                for gizmo in state.renderer.lighting_gizmos() {
+                    labels.push((gizmo.name.clone(), gizmo.position));
+                }
+            }
+            let label_refs: Vec<_> = labels.iter().map(|(n, p)| (n.as_str(), *p)).collect();
+            state.bone_name_renderer.prepare_world_labels(
                 device,
                 queue,
-                &state.render_models,
+                label_refs,
                 self.width as u32,
                 self.height as u32,
                 self.mvp_matrix,
@@ -2092,7 +2123,9 @@ impl CallbackTrait for ViewportCallback {
                 .render_swing(render_pass, render_model, hidden_collisions);
         }
 
-        if state.model_render_options.draw_bones && self.draw_bone_names {
+        if (state.model_render_options.draw_bones && self.draw_bone_names)
+            || (state.model_render_options.draw_lighting_vectors && self.draw_lighting_names)
+        {
             state.bone_name_renderer.render(render_pass);
         }
     }

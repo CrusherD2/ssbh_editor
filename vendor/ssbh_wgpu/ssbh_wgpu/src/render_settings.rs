@@ -186,4 +186,6 @@ pub struct ModelRenderOptions {
     pub draw_wireframe: bool,
     /// Draw an infinite grid on the XZ-axis when `true`.
     pub draw_floor_grid: bool,
+    /// Draw directional arrows for stage lights (`LightChr`, `LightStg*`) when `true`.
+    pub draw_lighting_vectors: bool,
 }

@@ -12,6 +12,23 @@ use crate::{
 
 use super::frame_value;
 
+/// Viewport arrow for a directional stage light (`LightChr` / `LightStg*`).
+#[derive(Debug, Clone)]
+pub struct LightGizmo {
+    pub name: String,
+    /// World-space origin of the arrow (light "location").
+    pub position: glam::Vec3,
+    /// Direction the light travels (points toward the scene).
+    pub direction: glam::Vec3,
+    /// Display color derived from CustomVector0 intensity.
+    pub color: glam::Vec3,
+}
+
+/// Character light plus up to 8 stage lights.
+pub const MAX_LIGHT_GIZMOS: usize = 9;
+
+const GIZMO_DISTANCE: f32 = 20.0;
+
 pub fn light_transform(rotation: glam::Quat, scale: glam::Vec3) -> glam::Mat4 {
     // TODO: Why do we negate w?
     // TODO: Do translation and scale matter?
@@ -125,6 +142,130 @@ pub fn animate_lighting(data: &AnimData, frame: f32) -> StageUniforms {
     }
 }
 
+/// Debug arrows for the lighting animation at `frame`.
+pub fn lighting_gizmos(data: &AnimData, frame: f32) -> Vec<LightGizmo> {
+    let Some(transform_group) = data
+        .groups
+        .iter()
+        .find(|g| g.group_type == GroupType::Transform)
+    else {
+        return Vec::new();
+    };
+
+    let mut gizmos = Vec::new();
+    if let Some(node) = transform_group.nodes.iter().find(|n| n.name == "LightChr") {
+        if let Some(gizmo) = gizmo_from_node(node, frame) {
+            gizmos.push(gizmo);
+        }
+    }
+
+    for node in transform_group
+        .nodes
+        .iter()
+        .filter(|n| n.name.starts_with("LightStg"))
+    {
+        if gizmos.len() >= MAX_LIGHT_GIZMOS {
+            break;
+        }
+        if let Some(gizmo) = gizmo_from_node(node, frame) {
+            gizmos.push(gizmo);
+        }
+    }
+
+    gizmos
+}
+
+/// Default training-stage LightChr arrow when no lighting anim is loaded.
+pub fn training_lighting_gizmos() -> Vec<LightGizmo> {
+    make_gizmo(
+        "LightChr",
+        glam::quat(-0.453154, -0.365998, -0.211309, 0.784886),
+        glam::Vec3::ZERO,
+        glam::Vec4::splat(4.0),
+    )
+    .into_iter()
+    .collect()
+}
+
+fn gizmo_from_node(node: &NodeData, frame: f32) -> Option<LightGizmo> {
+    let float0 = node
+        .tracks
+        .iter()
+        .find(|t| t.name == "CustomFloat0")
+        .and_then(|t| match &t.values {
+            TrackValues::Float(values) => Some(frame_value(values, frame)),
+            _ => None,
+        });
+
+    let vector0 = node
+        .tracks
+        .iter()
+        .find(|t| t.name == "CustomVector0")
+        .and_then(|t| match &t.values {
+            TrackValues::Vector4(values) => Some(frame_value(values, frame)),
+            _ => None,
+        })
+        .unwrap_or_default();
+
+    let transform = transform_at_frame(node, frame);
+    let rotation = transform
+        .map(|t| glam::Quat::from_array(t.rotation.to_array()))
+        .unwrap_or(glam::Quat::IDENTITY);
+    let translation = transform
+        .map(|t| glam::Vec3::from_array(t.translation.to_array()))
+        .unwrap_or(glam::Vec3::ZERO);
+
+    // Missing intensity should still show a vector; an explicit 0 hides the light.
+    let intensity = float0.unwrap_or(1.0);
+    let color = glam::Vec4::from_array(vector0.to_array()) * intensity;
+
+    make_gizmo(&node.name, rotation, translation, color)
+}
+
+fn make_gizmo(
+    name: &str,
+    rotation: glam::Quat,
+    translation: glam::Vec3,
+    color: glam::Vec4,
+) -> Option<LightGizmo> {
+    let to_light = light_direction(rotation).truncate();
+    if to_light.length_squared() < 1e-10 {
+        return None;
+    }
+    let to_light = to_light.normalize();
+
+    let rgb = color.truncate();
+    if rgb.length_squared() < 1e-10 {
+        return None;
+    }
+    let max_c = rgb.max_element().max(1.0);
+
+    let position = if translation.length_squared() > 1e-4 {
+        translation
+    } else {
+        // Directional lights often have no translation. Place the arrow where the
+        // light "comes from" so it points toward the scene origin.
+        to_light * GIZMO_DISTANCE
+    };
+
+    Some(LightGizmo {
+        name: name.to_string(),
+        position,
+        direction: -to_light,
+        color: rgb / max_c,
+    })
+}
+
+fn transform_at_frame(node: &NodeData, frame: f32) -> Option<ssbh_data::anim_data::Transform> {
+    node.tracks
+        .iter()
+        .find(|t| t.name == "Transform")
+        .and_then(|t| match &t.values {
+            TrackValues::Transform(values) => Some(frame_value(values, frame)),
+            _ => None,
+        })
+}
+
 fn scene_attributes_from_node(node: &NodeData, frame: f32) -> SceneAttributesForShaderFx {
     // TODO: Interpolate vectors?
     let mut attributes = SceneAttributesForShaderFx::default();
@@ -182,14 +323,7 @@ fn light_from_node(node: &NodeData, frame: f32) -> Light {
         .unwrap_or_default();
 
     // TODO: Does translation and scale matter?
-    let transform = node
-        .tracks
-        .iter()
-        .find(|t| t.name == "Transform")
-        .and_then(|t| match &t.values {
-            TrackValues::Transform(values) => Some(frame_value(values, frame)),
-            _ => None,
-        });
+    let transform = transform_at_frame(node, frame);
 
     let rotation = transform
         .map(|t| glam::Quat::from_array(t.rotation.to_array()))

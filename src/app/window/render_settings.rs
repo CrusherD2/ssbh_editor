@@ -9,6 +9,7 @@ pub fn render_settings_window(
     skinning_settings: &mut SkinningSettings,
     open: &mut bool,
     draw_bone_names: &mut bool,
+    draw_lighting_names: &mut bool,
     enable_helper_bones: &mut bool,
 ) {
     egui::Window::new("Render Settings")
@@ -38,6 +39,7 @@ pub fn render_settings_window(
                         skinning_settings,
                         enable_helper_bones,
                         draw_bone_names,
+                        draw_lighting_names,
                     );
                 });
         });
@@ -50,6 +52,7 @@ fn edit_render_settings(
     skinning_settings: &mut SkinningSettings,
     enable_helper_bones: &mut bool,
     draw_bone_names: &mut bool,
+    draw_lighting_names: &mut bool,
 ) {
     ui.heading("Debug Shading");
     egui::Grid::new("debug_shading_grid").show(ui, |ui| {
@@ -97,6 +100,15 @@ fn edit_render_settings(
 
     ui.heading("Lighting");
     ui.checkbox(&mut settings.render_shadows, "Enable Shadows");
+    ui.checkbox(
+        &mut options.draw_lighting_vectors,
+        "Draw Lighting Vectors",
+    )
+    .on_hover_text(
+        "Show directional arrows for LightChr and LightStg lights from stage lighting.",
+    );
+    ui.checkbox(draw_lighting_names, "Draw Lighting Names")
+        .on_hover_text("Show LightChr / LightStg names next to the lighting vectors.");
     horizontal_separator_empty(ui);
 
     ui.heading("Materials");

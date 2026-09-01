@@ -4,6 +4,7 @@ use crate::{
     animation::lighting::animate_lighting,
     bone_rendering::{BoneBuffers, BonePipelines},
     floor_grid::FloorGridRenderData,
+    light_gizmo::LightGizmoRenderer,
     model::pipeline::*,
     render_settings::*,
     swing_rendering::swing_pipeline,
@@ -80,6 +81,8 @@ pub struct SsbhRenderer {
     bone_buffers: BoneBuffers,
 
     floor_grid: FloorGridRenderData,
+
+    light_gizmos: LightGizmoRenderer,
 
     // Store camera state for efficiently updating it later.
     // This avoids exposing shader implementations like bind groups.
@@ -312,6 +315,9 @@ impl SsbhRenderer {
 
         let floor_grid = FloorGridRenderData::new(device, &camera_buffer, RGBA_COLOR_FORMAT);
 
+        let light_gizmos =
+            LightGizmoRenderer::new(device, queue, &camera_buffer, RGBA_COLOR_FORMAT);
+
         let swing_pipeline = swing_pipeline(device, surface_format);
 
         Self {
@@ -352,6 +358,7 @@ impl SsbhRenderer {
             swing_camera_bind_group,
             swing_pipeline,
             floor_grid,
+            light_gizmos,
             surface_format,
             current_frame_buffer,
         }
@@ -423,6 +430,7 @@ impl SsbhRenderer {
     pub fn update_stage_uniforms(&mut self, queue: &wgpu::Queue, data: &AnimData, frame: f32) {
         let stage_uniforms = animate_lighting(data, frame);
         queue.write_data(&self.stage_uniforms_buffer, &[stage_uniforms]);
+        self.light_gizmos.update_from_anim(queue, data, frame);
     }
 
     /// Resets the stage uniforms and lighting to their default values.
@@ -431,6 +439,12 @@ impl SsbhRenderer {
             &self.stage_uniforms_buffer,
             &[crate::shader::model::StageUniforms::training()],
         );
+        self.light_gizmos.reset_to_training(queue);
+    }
+
+    /// Directional lighting arrows for the current stage lighting.
+    pub fn lighting_gizmos(&self) -> &[crate::animation::lighting::LightGizmo] {
+        self.light_gizmos.gizmos()
     }
 
     /// Updates the stage color grading LUT texture.
@@ -576,6 +590,12 @@ impl SsbhRenderer {
             &self.pass_info.color_final.view,
             options.draw_bones,
             options.draw_bone_axes,
+        );
+
+        self.lighting_gizmo_pass(
+            encoder,
+            &self.pass_info.color_final.view,
+            options.draw_lighting_vectors,
         );
 
         // Check if silhouettes were rendered since the outline pass is slow.
@@ -1081,6 +1101,36 @@ impl SsbhRenderer {
         }
 
         draw_bones
+    }
+
+    fn lighting_gizmo_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        draw_lighting_vectors: bool,
+    ) {
+        if !draw_lighting_vectors {
+            return;
+        }
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Lighting Gizmo Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        self.light_gizmos.draw(&mut pass);
     }
 
     fn outline_pass(

@@ -20,6 +20,8 @@ fn write_shader_module(wgsl_source: &str, shader_name: &str) {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=src/shader");
+
     // TODO: Use wesl for shared camera module.
     let mut shader_paths: Vec<_> = std::fs::read_dir("src/shader")
         .unwrap()

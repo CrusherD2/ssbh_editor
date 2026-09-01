@@ -20,6 +20,7 @@ pub mod animation;
 mod bone_name;
 mod bone_rendering;
 mod floor_grid;
+mod light_gizmo;
 mod model;
 mod render_settings;
 mod renderer;

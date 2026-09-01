@@ -3,7 +3,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## unreleased
+## 0.11.14 - 2026-08-31
+### Added
+* Bones draw as Blender-style sticks. Helper bones (`H_`) are purple and swing bones (`S_`) are blue. Unconnected bones are no longer forced together.
+* Render Settings can draw stage lighting vectors as named grey arrows for `LightChr` and `LightStg` lights.
+* Recolors use `config.json` shared files when present.
+* The Nutexb Editor has an All-channel lightness slider.
 
 ## 0.11.13 - 2026-08-30
 ### Fixed
