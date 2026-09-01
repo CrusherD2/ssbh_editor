@@ -3,6 +3,10 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## 0.11.15 - 2026-08-31
+### Added
+* **Ctrl+Shift+R** reloads the workspace without resetting move, rotate, or scale.
+
 ## 0.11.14 - 2026-08-31
 ### Added
 * Bones draw as Blender-style sticks. Helper bones (`H_`) are purple and swing bones (`S_`) are blue. Unconnected bones are no longer forced together.

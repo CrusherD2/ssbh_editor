@@ -3,8 +3,8 @@ use std::path::Path;
 use crate::{
     CameraState,
     app::shortcut::{
-        ADD_FOLDER, HIDE_SIDE_PANELS, OPEN_FOLDER, RELOAD_SHORTCUT, SHOW_SIDE_PANELS,
-        format_shortcut,
+        ADD_FOLDER, HIDE_SIDE_PANELS, OPEN_FOLDER, RELOAD_KEEP_TRANSFORM_SHORTCUT, RELOAD_SHORTCUT,
+        SHOW_SIDE_PANELS, format_shortcut,
     },
 };
 
@@ -22,8 +22,12 @@ pub fn menu_bar(app: &mut SsbhApp, ui: &mut Ui) {
         app.add_folder_to_workspace_from_dialog(false)
     }
 
+    if ui.input_mut(|i| i.consume_shortcut(&RELOAD_KEEP_TRANSFORM_SHORTCUT)) {
+        app.reload_workspace(true);
+    }
+
     if ui.input_mut(|i| i.consume_shortcut(&RELOAD_SHORTCUT)) {
-        app.reload_workspace();
+        app.reload_workspace(false);
     }
 
     if ui.input_mut(|i| i.consume_shortcut(&HIDE_SIDE_PANELS)) {
@@ -97,7 +101,17 @@ pub fn menu_bar(app: &mut SsbhApp, ui: &mut Ui) {
             ui.separator();
 
             if shortcut_button(ui, "Reload Workspace", &RELOAD_SHORTCUT).clicked() {
-                app.reload_workspace();
+                app.reload_workspace(false);
+            }
+
+            if shortcut_button(
+                ui,
+                "Reload Workspace (Keep Transform)",
+                &RELOAD_KEEP_TRANSFORM_SHORTCUT,
+            )
+            .clicked()
+            {
+                app.reload_workspace(true);
             }
 
             if button(ui, "Clear Workspace").clicked() {

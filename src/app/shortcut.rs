@@ -7,6 +7,9 @@ pub const ADD_FOLDER: KeyboardShortcut =
 
 pub const RELOAD_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
 
+pub const RELOAD_KEEP_TRANSFORM_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::R);
+
 pub const HIDE_SIDE_PANELS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
 
 pub const SHOW_SIDE_PANELS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F2);

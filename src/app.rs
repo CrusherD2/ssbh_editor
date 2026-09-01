@@ -538,11 +538,13 @@ impl SsbhApp {
         self.preferences.recent_folders.truncate(10);
     }
 
-    pub fn reload_workspace(&mut self) {
+    pub fn reload_workspace(&mut self, keep_viewport_transform: bool) {
         // This also reloads animations since animations are stored as indices.
         for model in &mut self.models {
             model.reload();
-            model.reset_viewport_transform();
+            if !keep_viewport_transform {
+                model.reset_viewport_transform();
+            }
         }
         self.sort_files();
 

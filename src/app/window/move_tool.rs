@@ -204,7 +204,7 @@ pub fn handle_move_tool_input(
         }
     }
 
-    if state.is_editing() && !ui.egui_wants_keyboard_input() {
+    if state.is_editing() && !ui.egui_wants_keyboard_input() && !ui.input(|i| i.modifiers.command) {
         if ui.input(|i| i.key_pressed(egui::Key::G)) {
             state.tool = TransformTool::Move;
             state.drag = None;
