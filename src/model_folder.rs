@@ -94,7 +94,7 @@ impl ModelFolderState {
 
     pub fn reload(&mut self) {
         // Make sure the ModelFolder is updated first.
-        self.model = ModelFolder::load_folder(&self.folder_path);
+        self.model = crate::pokken::load_model_folder(&self.folder_path);
         self.changed = FileChanged::from_model(&self.model);
         self.swing_prc = SwingPrc::from_file(self.folder_path.join("swing.prc"));
         self.alt_preview.selected_alt = self.alt_preview.base_alt_name.clone();

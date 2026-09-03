@@ -7,6 +7,9 @@ use crate::{
     },
     horizontal_separator_empty,
     material::*,
+    material_anim::{
+        AnimatedParamValue, MaterialAnimEdit, MaterialAnimOverlay, MaterialAnimTarget,
+    },
     path::{folder_editor_title, presets_file},
     presets::{load_json_presets, load_xml_presets},
     save_file, save_file_as,
@@ -15,8 +18,8 @@ use crate::{
     widgets::*,
 };
 use egui::{
-    Button, CentralPanel, CollapsingHeader, ComboBox, Context, DragValue, Grid, Label, Panel,
-    RichText, ScrollArea, Sense, TextEdit, TextWrapMode, Ui, Window, load::SizedTexture,
+    Button, CentralPanel, CollapsingHeader, Color32, ComboBox, Context, DragValue, Grid, Label,
+    Panel, RichText, ScrollArea, Sense, TextEdit, TextWrapMode, Ui, Window, load::SizedTexture,
     special_emojis::GITHUB,
 };
 use egui_dnd::dnd;
@@ -47,6 +50,17 @@ const SHADER_ATTRIBUTES_DESCRIPTION: &str =
 const SHADER_COMPLEXITY_DESCRIPTION: &str = "The estimated complexity of this shader relative to other shaders. \
 Values closer to 1.0 may negatively impact in game performance.";
 
+/// Blender-style driven-property color for values written by a material animation.
+const ANIMATED_PARAM_COLOR: Color32 = Color32::from_rgb(185, 163, 53);
+const ANIMATED_PARAM_HINT: &str =
+    "This parameter is driven by a loaded animation. Edits are written to the animation at the current frame, not model.numatb.";
+
+pub struct MatlEditorOutput {
+    pub response: EditorResponse,
+    pub anim_edits: Vec<MaterialAnimEdit>,
+    pub save_anims: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn matl_editor(
     ctx: &egui::Context,
@@ -64,10 +78,14 @@ pub fn matl_editor(
     red_checkerboard: egui::TextureId,
     yellow_checkerboard: egui::TextureId,
     dark_mode: bool,
-) -> EditorResponse {
+    overlay: &MaterialAnimOverlay,
+    keyframe_target: Option<&MaterialAnimTarget>,
+) -> MatlEditorOutput {
     let mut open = true;
     let mut changed = false;
     let mut saved = false;
+    let mut save_anims = false;
+    let mut anim_edits = Vec::new();
 
     let title = folder_editor_title(folder_name, file_name);
     Window::new(format!("Matl Editor ({title})"))
@@ -76,7 +94,7 @@ pub fn matl_editor(
         .resizable(true)
         .show(ctx, |ui| {
             Panel::top("matl_top_panel").show(ui, |ui| {
-                let (menu_changed, menu_saved) = menu_bar(
+                let (menu_changed, menu_saved, menu_save_anims) = menu_bar(
                     ui,
                     matl,
                     &modl,
@@ -84,9 +102,12 @@ pub fn matl_editor(
                     material_presets,
                     folder_name,
                     file_name,
+                    overlay,
+                    keyframe_target,
                 );
                 changed |= menu_changed;
                 saved |= menu_saved;
+                save_anims |= menu_save_anims;
             });
 
             Panel::left("matl_left_panel")
@@ -145,17 +166,24 @@ pub fn matl_editor(
                                 red_checkerboard,
                                 yellow_checkerboard,
                                 state,
+                                overlay,
+                                keyframe_target,
+                                &mut anim_edits,
                             );
                         }
                     });
             });
         });
 
-    EditorResponse {
-        open,
-        changed,
-        saved,
-        message: None,
+    MatlEditorOutput {
+        response: EditorResponse {
+            open,
+            changed,
+            saved,
+            message: None,
+        },
+        anim_edits,
+        save_anims,
     }
 }
 
@@ -294,6 +322,9 @@ pub fn preset_editor(
                                 red_checkerboard,
                                 yellow_checkerboard,
                                 &mut ui_state.preset_editor,
+                                &MaterialAnimOverlay::default(),
+                                None,
+                                &mut Vec::new(),
                             );
                         }
                     });
@@ -470,6 +501,9 @@ fn edit_matl_entry(
     red_checkerboard: egui::TextureId,
     yellow_checkerboard: egui::TextureId,
     state: &mut MatlEditorState,
+    overlay: &MaterialAnimOverlay,
+    keyframe_target: Option<&MaterialAnimTarget>,
+    anim_edits: &mut Vec<MaterialAnimEdit>,
 ) -> bool {
     let mut changed = false;
 
@@ -504,6 +538,9 @@ fn edit_matl_entry(
         shader_database,
         red_checkerboard,
         yellow_checkerboard,
+        overlay,
+        keyframe_target,
+        anim_edits,
     );
 
     changed
@@ -886,9 +923,12 @@ fn menu_bar(
     material_presets: &mut Vec<MatlEntryData>,
     folder_name: &Path,
     file_name: &str,
-) -> (bool, bool) {
+    overlay: &MaterialAnimOverlay,
+    keyframe_target: Option<&MaterialAnimTarget>,
+) -> (bool, bool, bool) {
     let mut changed = false;
     let mut saved = false;
+    let mut save_anims = false;
 
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button("File", |ui| {
@@ -898,6 +938,18 @@ fn menu_bar(
 
             if ui.button("Save As...").clicked() {
                 saved |= save_file_as(matl, folder_name, file_name, "Matl", "numatb");
+            }
+
+            if ui
+                .add_enabled(
+                    !overlay.is_empty() || keyframe_target.is_some(),
+                    Button::new("Save Animation").wrap_mode(TextWrapMode::Extend),
+                )
+                .on_disabled_hover_text("Load an animation with material tracks to save from here.")
+                .on_hover_text("Save loaded animations that drive material parameters.")
+                .clicked()
+            {
+                save_anims = true;
             }
         });
 
@@ -991,7 +1043,7 @@ fn menu_bar(
         help_menu(ui);
     });
 
-    (changed, saved)
+    (changed, saved, save_anims)
 }
 
 fn help_menu(ui: &mut Ui) {
@@ -1085,6 +1137,9 @@ fn edit_matl_entry_inner(
     shader_database: &ShaderDatabase,
     red_checkerboard: egui::TextureId,
     yellow_checkerboard: egui::TextureId,
+    overlay: &MaterialAnimOverlay,
+    keyframe_target: Option<&MaterialAnimTarget>,
+    anim_edits: &mut Vec<MaterialAnimEdit>,
 ) -> bool {
     let mut changed = false;
 
@@ -1123,6 +1178,14 @@ fn edit_matl_entry_inner(
     }
 
     ui.heading("Parameters");
+    if keyframe_target.is_some() {
+        ui.label(
+            RichText::new("Right-click a parameter to add a keyframe to the loaded animation.")
+                .small()
+                .italics()
+                .color(ANIMATED_PARAM_COLOR),
+        );
+    }
 
     let missing_parameters = program
         .map(|program| missing_parameters(entry, program))
@@ -1160,12 +1223,48 @@ fn edit_matl_entry_inner(
         horizontal_separator_empty(ui);
     }
 
+    let material_label = entry.material_label.clone();
+
     for param in entry.booleans.iter_mut() {
         ui.add_enabled_ui(!unused_parameters.contains(&param.param_id), |ui| {
-            changed |= ui
-                .checkbox(&mut param.data, param_label(param.param_id))
-                .on_disabled_hover_text(UNUSED_PARAM)
-                .changed();
+            let animated = overlay.get(&material_label, param.param_id);
+            let mut value = match animated.map(|p| p.value) {
+                Some(AnimatedParamValue::Boolean(v)) => v,
+                _ => param.data,
+            };
+            ui.horizontal(|ui| {
+                let mut response = ui
+                    .checkbox(&mut value, param_label(param.param_id))
+                    .on_disabled_hover_text(UNUSED_PARAM);
+                if animated.is_some() {
+                    response = response.on_hover_text(ANIMATED_PARAM_HINT);
+                }
+                if response.changed() {
+                    if let Some(animated) = animated {
+                        anim_edits.push(MaterialAnimEdit::update(
+                            animated.anim_index,
+                            material_label.clone(),
+                            param.param_id.to_string(),
+                            AnimatedParamValue::Boolean(value),
+                        ));
+                    } else {
+                        param.data = value;
+                        changed = true;
+                    }
+                }
+                keyframe_context_menu(
+                    response,
+                    keyframe_target,
+                    animated.map(|a| a.anim_index),
+                    &material_label,
+                    param.param_id,
+                    AnimatedParamValue::Boolean(value),
+                    anim_edits,
+                );
+                if let Some(animated) = animated {
+                    affected_by_label(ui, &animated.anim_name);
+                }
+            });
         });
     }
     horizontal_separator_empty(ui);
@@ -1176,7 +1275,44 @@ fn edit_matl_entry_inner(
             ui.horizontal(|ui| {
                 ui.label(param_label(param.param_id))
                     .on_disabled_hover_text(UNUSED_PARAM);
-                changed |= ui.add(DragSlider::new(id, &mut param.data)).changed();
+                let animated = overlay.get(&material_label, param.param_id);
+                let mut value = match animated.map(|p| p.value) {
+                    Some(AnimatedParamValue::Float(v)) => v,
+                    _ => param.data,
+                };
+                let mut slider = DragSlider::new(id, &mut value);
+                if animated.is_some() {
+                    slider = slider.fill_color(ANIMATED_PARAM_COLOR);
+                }
+                let mut response = ui.add(slider);
+                if animated.is_some() {
+                    response = response.on_hover_text(ANIMATED_PARAM_HINT);
+                }
+                if response.changed() {
+                    if let Some(animated) = animated {
+                        anim_edits.push(MaterialAnimEdit::update(
+                            animated.anim_index,
+                            material_label.clone(),
+                            param.param_id.to_string(),
+                            AnimatedParamValue::Float(value),
+                        ));
+                    } else {
+                        param.data = value;
+                        changed = true;
+                    }
+                }
+                keyframe_context_menu(
+                    response,
+                    keyframe_target,
+                    animated.map(|a| a.anim_index),
+                    &material_label,
+                    param.param_id,
+                    AnimatedParamValue::Float(value),
+                    anim_edits,
+                );
+                if let Some(animated) = animated {
+                    affected_by_label(ui, &animated.anim_name);
+                }
             })
         });
     }
@@ -1188,6 +1324,10 @@ fn edit_matl_entry_inner(
             param,
             !unused_parameters.contains(&param.param_id),
             program,
+            overlay.get(&material_label, param.param_id),
+            keyframe_target,
+            &material_label,
+            anim_edits,
         );
     }
     horizontal_separator_empty(ui);
@@ -1684,11 +1824,31 @@ fn edit_vector(
     param: &mut Vector4Param,
     enabled: bool,
     program: Option<&ShaderProgram>,
+    animated: Option<&crate::material_anim::AnimatedMaterialParam>,
+    keyframe_target: Option<&MaterialAnimTarget>,
+    material_label: &str,
+    anim_edits: &mut Vec<MaterialAnimEdit>,
 ) -> bool {
     let mut changed = false;
 
-    ui.add_enabled(enabled, Label::new(param_label(param.param_id)))
+    let label_response = ui
+        .add_enabled(
+            enabled,
+            Label::new(param_label(param.param_id)).sense(Sense::click()),
+        )
         .on_disabled_hover_text(UNUSED_PARAM);
+    keyframe_context_menu(
+        label_response,
+        keyframe_target,
+        animated.map(|a| a.anim_index),
+        material_label,
+        param.param_id,
+        match animated.map(|p| p.value) {
+            Some(AnimatedParamValue::Vector4(v)) => AnimatedParamValue::Vector4(v),
+            _ => AnimatedParamValue::Vector4(param.data),
+        },
+        anim_edits,
+    );
 
     let channels = program
         .map(|p| p.accessed_channels(&param.param_id.to_string()))
@@ -1696,37 +1856,182 @@ fn edit_vector(
     let labels = vector4_labels_short(param.param_id);
     let labels_long = vector4_labels_long(param.param_id);
 
-    // Prevent editing components not accessed by the shader code.
-    let id = egui::Id::new(param.param_id.to_string());
-    let edit_component = |ui: &mut Ui, changed: &mut bool, i, value| {
-        let component = labels[i];
-        ui.add_enabled_ui(enabled && channels[i], |ui| {
-            ui.horizontal(|ui| {
-                ui.add_sized([15.0, 20.0], egui::Label::new(component));
-                *changed |= ui
-                    .add(DragSlider::new(id.with(labels[i]), value).width(50.0))
-                    .on_hover_text(labels_long[i])
-                    .changed();
-            })
-        })
-        .inner
-        .response
-        .on_disabled_hover_text(format!(
-            "Vector component {component} is not accessed by the shader and will be ignored in game."
-        ));
+    let mut value = match animated.map(|p| p.value) {
+        Some(AnimatedParamValue::Vector4(v)) => v,
+        _ => param.data,
     };
 
-    ui.horizontal(|ui| {
-        ui.add_enabled_ui(enabled, |ui| {
-            changed |= edit_vector4_rgba(ui, &mut param.data);
-        });
-        edit_component(ui, &mut changed, 0, &mut param.data.x);
-        edit_component(ui, &mut changed, 1, &mut param.data.y);
-        edit_component(ui, &mut changed, 2, &mut param.data.z);
-        edit_component(ui, &mut changed, 3, &mut param.data.w);
-    });
+    let id = egui::Id::new(param.param_id.to_string());
+    let row_response = ui
+        .add_enabled_ui(enabled, |ui| {
+            ui.horizontal(|ui| {
+                changed |= edit_vector4_rgba(ui, &mut value);
+                changed |= edit_vector_component(
+                    ui,
+                    enabled,
+                    channels,
+                    labels,
+                    labels_long,
+                    id,
+                    animated.is_some(),
+                    &mut value,
+                    0,
+                );
+                changed |= edit_vector_component(
+                    ui,
+                    enabled,
+                    channels,
+                    labels,
+                    labels_long,
+                    id,
+                    animated.is_some(),
+                    &mut value,
+                    1,
+                );
+                changed |= edit_vector_component(
+                    ui,
+                    enabled,
+                    channels,
+                    labels,
+                    labels_long,
+                    id,
+                    animated.is_some(),
+                    &mut value,
+                    2,
+                );
+                changed |= edit_vector_component(
+                    ui,
+                    enabled,
+                    channels,
+                    labels,
+                    labels_long,
+                    id,
+                    animated.is_some(),
+                    &mut value,
+                    3,
+                );
+                if let Some(animated) = animated {
+                    affected_by_label(ui, &animated.anim_name);
+                }
+            });
+        })
+        .response;
+    keyframe_context_menu(
+        row_response,
+        keyframe_target,
+        animated.map(|a| a.anim_index),
+        material_label,
+        param.param_id,
+        AnimatedParamValue::Vector4(value),
+        anim_edits,
+    );
 
+    if changed {
+        if let Some(animated) = animated {
+            anim_edits.push(MaterialAnimEdit::update(
+                animated.anim_index,
+                material_label.to_string(),
+                param.param_id.to_string(),
+                AnimatedParamValue::Vector4(value),
+            ));
+            // Editing an animation should not dirty model.numatb.
+            false
+        } else {
+            param.data = value;
+            true
+        }
+    } else {
+        false
+    }
+}
+
+fn edit_vector_component(
+    ui: &mut Ui,
+    enabled: bool,
+    channels: [bool; 4],
+    labels: [&str; 4],
+    labels_long: [&str; 4],
+    id: egui::Id,
+    animated: bool,
+    value: &mut Vector4,
+    i: usize,
+) -> bool {
+    let component = labels[i];
+    let mut changed = false;
+    ui.add_enabled_ui(enabled && channels[i], |ui| {
+        ui.horizontal(|ui| {
+            ui.add_sized([15.0, 20.0], egui::Label::new(component));
+            let component_value = match i {
+                0 => &mut value.x,
+                1 => &mut value.y,
+                2 => &mut value.z,
+                _ => &mut value.w,
+            };
+            let mut slider = DragSlider::new(id.with(labels[i]), component_value).width(50.0);
+            if animated {
+                slider = slider.fill_color(ANIMATED_PARAM_COLOR);
+            }
+            let hover = if animated {
+                format!("{}\n{ANIMATED_PARAM_HINT}", labels_long[i])
+            } else {
+                labels_long[i].to_string()
+            };
+            changed |= ui.add(slider).on_hover_text(hover).changed();
+        });
+    })
+    .response
+    .on_disabled_hover_text(format!(
+        "Vector component {component} is not accessed by the shader and will be ignored in game."
+    ));
     changed
+}
+
+fn keyframe_context_menu(
+    response: egui::Response,
+    keyframe_target: Option<&MaterialAnimTarget>,
+    animated_anim: Option<crate::AnimationIndex>,
+    material_label: &str,
+    param_id: ParamId,
+    value: AnimatedParamValue,
+    anim_edits: &mut Vec<MaterialAnimEdit>,
+) {
+    let Some(anim_index) = animated_anim.or_else(|| keyframe_target.map(|t| t.anim_index)) else {
+        response.context_menu(|ui| {
+            ui.add_enabled(false, Button::new("Add Keyframe"))
+                .on_disabled_hover_text("Load an animation to add material keyframes.");
+        });
+        return;
+    };
+
+    let already_animated = animated_anim.is_some();
+    response.context_menu(|ui| {
+        let text = if already_animated {
+            "Set Keyframe"
+        } else {
+            "Add Keyframe"
+        };
+        if ui
+            .button(text)
+            .on_hover_text("Write this parameter to the loaded animation at the current frame.")
+            .clicked()
+        {
+            anim_edits.push(MaterialAnimEdit::keyframe(
+                anim_index,
+                material_label.to_string(),
+                param_id.to_string(),
+                value,
+            ));
+            ui.close();
+        }
+    });
+}
+
+fn affected_by_label(ui: &mut Ui, anim_name: &str) {
+    ui.label(
+        RichText::new(format!("affected by {anim_name}"))
+            .italics()
+            .color(ANIMATED_PARAM_COLOR),
+    );
 }
 
 fn edit_vector4_rgba(ui: &mut Ui, data: &mut Vector4) -> bool {

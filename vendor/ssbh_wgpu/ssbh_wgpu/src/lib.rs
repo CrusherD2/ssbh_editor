@@ -186,27 +186,21 @@ impl ModelFolder {
     }
 
     /// Finds the `"model.numdlb"` file in [modls](#structfield.modls).
+    /// Falls back to the first available modl so converted Pokken folders still render.
     pub fn find_modl(&self) -> Option<&ModlData> {
-        self.modls
-            .iter()
-            .find(|(f, _)| f == "model.numdlb")
-            .and_then(|(_, m)| m.as_ref())
+        find_preferred_or_first(&self.modls, "model.numdlb")
     }
 
     /// Finds the `"model.numatb"` file in [matls](#structfield.matls).
+    /// Falls back to the first available matl so converted Pokken folders still render.
     pub fn find_matl(&self) -> Option<&MatlData> {
-        self.matls
-            .iter()
-            .find(|(f, _)| f == "model.numatb")
-            .and_then(|(_, m)| m.as_ref())
+        find_preferred_or_first(&self.matls, "model.numatb")
     }
 
     /// Finds the `"model.nusktb"` file in [skels](#structfield.skels).
+    /// Falls back to the first available skel so converted Pokken folders still render.
     pub fn find_skel(&self) -> Option<&SkelData> {
-        self.skels
-            .iter()
-            .find(|(f, _)| f == "model.nusktb")
-            .and_then(|(_, m)| m.as_ref())
+        find_preferred_or_first(&self.skels, "model.nusktb")
     }
 
     /// Finds the `"model.nuanmb"` file in [anims](#structfield.anims).
@@ -226,11 +220,9 @@ impl ModelFolder {
     }
 
     /// Finds the `"model.numshb"` file in [meshes](#structfield.meshes).
+    /// Falls back to the first available mesh so converted Pokken folders still render.
     pub fn find_mesh(&self) -> Option<&MeshData> {
-        self.meshes
-            .iter()
-            .find(|(f, _)| f == "model.numshb")
-            .and_then(|(_, m)| m.as_ref())
+        find_preferred_or_first(&self.meshes, "model.numshb")
     }
 
     /// Finds the `"model.numshexb"` file in [meshexes](#structfield.meshexes).
@@ -276,6 +268,17 @@ impl ModelFolder {
             && self.hlpbs.is_empty()
             && self.nutexbs.is_empty()
     }
+}
+
+fn find_preferred_or_first<'a, T>(
+    files: &'a [(String, Option<T>)],
+    preferred: &str,
+) -> Option<&'a T> {
+    files
+        .iter()
+        .find(|(f, d)| f == preferred && d.is_some())
+        .or_else(|| files.iter().find(|(_, d)| d.is_some()))
+        .and_then(|(_, m)| m.as_ref())
 }
 
 pub fn load_render_models<'a>(

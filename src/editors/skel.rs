@@ -35,11 +35,17 @@ pub fn skel_editor(
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("Save").clicked() {
-                        let file = Path::new(folder_name).join(file_name);
-                        if let Err(e) = skel.write_to_file(&file) {
-                            error!("Failed to save {file:?}: {e}");
+                        if crate::pokken::is_pokken_filename(file_name) {
+                            error!(
+                                "Refusing to overwrite Pokken source file {file_name} with Smash Ultimate data. Use Save As."
+                            );
                         } else {
-                            saved = true;
+                            let file = Path::new(folder_name).join(file_name);
+                            if let Err(e) = skel.write_to_file(&file) {
+                                error!("Failed to save {file:?}: {e}");
+                            } else {
+                                saved = true;
+                            }
                         }
                     }
 

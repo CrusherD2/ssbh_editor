@@ -1,6 +1,7 @@
 use egui::{
-    AsIdSalt, CursorIcon, Id, Key, Rect, Response, Sense, Stroke, TextEdit, TextStyle, Ui, Vec2,
-    Widget, WidgetText, text::CCursor, text_edit::TextEditState, text_selection::CCursorRange,
+    AsIdSalt, Color32, CursorIcon, Id, Key, Rect, Response, Sense, Stroke, TextEdit, TextStyle, Ui,
+    Vec2, Widget, WidgetText, text::CCursor, text_edit::TextEditState,
+    text_selection::CCursorRange,
 };
 
 /// A combined slider and text edit that fills up like an [egui::ProgressBar].
@@ -10,6 +11,7 @@ pub struct DragSlider<'a> {
     width: f32,
     slider_min: f32,
     slider_max: f32,
+    fill_color: Option<Color32>,
 }
 
 impl<'a> DragSlider<'a> {
@@ -20,11 +22,17 @@ impl<'a> DragSlider<'a> {
             width: 100.0,
             slider_min: 0.0,
             slider_max: 1.0,
+            fill_color: None,
         }
     }
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
+        self
+    }
+
+    pub fn fill_color(mut self, color: Color32) -> Self {
+        self.fill_color = Some(color);
         self
     }
 
@@ -55,11 +63,20 @@ impl<'a> Widget for DragSlider<'a> {
                     .unwrap_or_else(|| self.value.to_string())
             });
 
+            let previous_bg = ui.visuals().extreme_bg_color;
+            if let Some(fill) = self.fill_color {
+                ui.visuals_mut().extreme_bg_color = fill;
+            }
+
             let mut response = ui.add(
                 TextEdit::singleline(&mut value_text)
                     .id(kb_edit_id)
                     .desired_width(desired_size.x),
             );
+
+            if self.fill_color.is_some() {
+                ui.visuals_mut().extreme_bg_color = previous_bg;
+            }
 
             // Confirm the value on enter or if the user clicks away.
             // TODO: Also update value on lost focus.
@@ -113,28 +130,33 @@ impl<'a> Widget for DragSlider<'a> {
 
             if ui.is_rect_visible(outer_rect) {
                 let visuals = ui.style().interact(&response);
+                let animated_fill = self.fill_color;
 
                 ui.painter().rect(
                     outer_rect.expand(visuals.expansion),
                     visuals.corner_radius,
-                    visuals.bg_fill,
-                    visuals.bg_stroke,
+                    animated_fill.unwrap_or(visuals.bg_fill),
+                    animated_fill
+                        .map(|c| Stroke::new(1.0, c.gamma_multiply(0.7)))
+                        .unwrap_or(visuals.bg_stroke),
                     egui::StrokeKind::Inside,
                 );
 
-                let fill_amount = self.value.clamp(0.0, 1.0);
-                let inner_rect = Rect::from_min_size(
-                    outer_rect.min,
-                    Vec2::new(outer_rect.width() * fill_amount, outer_rect.height()),
-                );
+                if animated_fill.is_none() {
+                    let fill_amount = self.value.clamp(0.0, 1.0);
+                    let inner_rect = Rect::from_min_size(
+                        outer_rect.min,
+                        Vec2::new(outer_rect.width() * fill_amount, outer_rect.height()),
+                    );
 
-                ui.painter().rect(
-                    inner_rect,
-                    visuals.corner_radius,
-                    ui.visuals().selection.bg_fill,
-                    Stroke::NONE,
-                    egui::StrokeKind::Inside,
-                );
+                    ui.painter().rect(
+                        inner_rect,
+                        visuals.corner_radius,
+                        ui.visuals().selection.bg_fill,
+                        Stroke::NONE,
+                        egui::StrokeKind::Inside,
+                    );
+                }
 
                 // Center the text in the slider rect.
                 // TODO: Will this always be the right layout.
@@ -143,7 +165,12 @@ impl<'a> Widget for DragSlider<'a> {
                     .align_size_within_rect(text.size(), outer_rect)
                     .min;
 
-                ui.painter().galley(text_pos, text, visuals.text_color());
+                let text_color = if animated_fill.is_some() {
+                    Color32::WHITE
+                } else {
+                    visuals.text_color()
+                };
+                ui.painter().galley(text_pos, text, text_color);
             }
             response
         }

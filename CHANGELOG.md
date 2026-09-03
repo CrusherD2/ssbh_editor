@@ -3,6 +3,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## unreleased
+
+## 0.11.16 - 2026-09-02
+### Added
+* The Matl Editor highlights parameters driven by a loaded material animation in yellow, labels the animation name, and can edit and save those values back to the `.nuanmb`. Right-click a parameter and choose **Add Keyframe** to add that material to the animation.
+* Folders with Pokken Tournament `.nud`, `.vbn`, `.nut`, and `.omo` files can be opened for preview. Models, skeletons, textures, and animations are converted to the existing Smash Ultimate viewers. Files keep their original names instead of Smash Ultimate `model.numshb` / `model.nusktb` / `.nuanmb` names.
+### Fixed
+* Pokken animation folders no longer draw a second rest-pose skeleton. VBN rest-pose rotations now use Smash Forge's `T * Rz * Ry * Rx * S` order.
+
 ## 0.11.15 - 2026-08-31
 ### Added
 * **Ctrl+Shift+R** reloads the workspace without resetting move, rotate, or scale.

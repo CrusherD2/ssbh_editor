@@ -103,7 +103,14 @@ fn find_mesh(model: &ModelFolder) -> Option<(usize, &MeshData)> {
         .meshes
         .iter()
         .enumerate()
-        .find(|(_, (f, _))| f == "model.numshb")
+        .find(|(_, (f, d))| f == "model.numshb" && d.is_some())
+        .or_else(|| {
+            model
+                .meshes
+                .iter()
+                .enumerate()
+                .find(|(_, (_, d))| d.is_some())
+        })
         .and_then(|(i, (_, m))| Some((i, m.as_ref()?)))
 }
 
@@ -112,7 +119,14 @@ fn find_modl(model: &ModelFolder) -> Option<(usize, &ModlData)> {
         .modls
         .iter()
         .enumerate()
-        .find(|(_, (f, _))| f == "model.numdlb")
+        .find(|(_, (f, d))| f == "model.numdlb" && d.is_some())
+        .or_else(|| {
+            model
+                .modls
+                .iter()
+                .enumerate()
+                .find(|(_, (_, d))| d.is_some())
+        })
         .and_then(|(i, (_, m))| Some((i, m.as_ref()?)))
 }
 

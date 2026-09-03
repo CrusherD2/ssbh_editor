@@ -460,6 +460,11 @@ impl SsbhApp {
 
         // Load recursively for nested folders like stages.
         let mut new_models = ssbh_wgpu::load_model_folders(&folder);
+        for (path, model) in &mut new_models {
+            if let Err(e) = crate::pokken::try_load_pokken(path, model) {
+                log::error!("Failed to load Pokken files in {}: {e}", path.display());
+            }
+        }
 
         // Don't add any folders that have already been added.
         new_models.retain(|(p, _)| !self.models.iter().any(|m| &m.folder_path == p));
@@ -1029,6 +1034,35 @@ impl SsbhApp {
     fn file_editors(&mut self, ctx: &Context, render_state: &mut RenderState) -> bool {
         let mut file_changed = false;
 
+        let overlay = self
+            .ui_state
+            .selected_folder_index
+            .map(|folder_index| {
+                crate::material_anim::collect_overlay(
+                    self.animation_state
+                        .animations
+                        .get(folder_index)
+                        .map(|slots| slots.as_slice())
+                        .unwrap_or(&[]),
+                    &self.models,
+                    self.animation_state.current_frame,
+                    self.animation_state.should_loop,
+                )
+            })
+            .unwrap_or_default();
+        let keyframe_target = self.ui_state.selected_folder_index.and_then(|folder_index| {
+            crate::material_anim::last_enabled_anim(
+                self.animation_state
+                    .animations
+                    .get(folder_index)
+                    .map(|slots| slots.as_slice())
+                    .unwrap_or(&[]),
+                &self.models,
+            )
+        });
+        let mut pending_anim_edits = Vec::new();
+        let mut save_material_anims = false;
+
         // TODO: use open_editor for matl as well?
         // The functions would take an additional ui parameter.
         if let Some(folder_index) = self.ui_state.selected_folder_index
@@ -1038,7 +1072,7 @@ impl SsbhApp {
             if let Some(matl_index) = self.ui_state.open_matl
                 && let Some((name, Some(matl))) = model.model.matls.get_mut(matl_index)
             {
-                let response = matl_editor(
+                let output = matl_editor(
                     ctx,
                     &model.folder_path,
                     name,
@@ -1059,7 +1093,12 @@ impl SsbhApp {
                     self.red_checkerboard,
                     self.yellow_checkerboard,
                     self.preferences.dark_mode,
+                    &overlay,
+                    keyframe_target.as_ref(),
                 );
+                pending_anim_edits = output.anim_edits;
+                save_material_anims = output.save_anims;
+                let response = output.response;
                 // TODO: This modifies the model.numdlb when renaming materials.
                 response.set_changed(&mut model.changed.matls[matl_index]);
                 file_changed |= response.changed;
@@ -1071,19 +1110,16 @@ impl SsbhApp {
 
                 // Update on change to avoid costly state changes every frame.
                 if response.changed {
-                    // Only the model.numatb is rendered in the viewport for now.
-                    if name == "model.numatb" {
-                        // Reassign materials in case material or shader labels changed.
-                        // This is necessary for error checkerboards to display properly.
-                        // Perform a cheap clone to avoid lifetime issues.
-                        self.render_actions.push_back(RenderAction::Model(
-                            RenderModelAction::UpdateMaterials {
-                                model_index: folder_index,
-                                modl: model.model.find_modl().cloned(),
-                                matl: model.model.find_matl().cloned(),
-                            },
-                        ));
-                    }
+                    // Reassign materials in case material or shader labels changed.
+                    // This is necessary for error checkerboards to display properly.
+                    // Perform a cheap clone to avoid lifetime issues.
+                    self.render_actions.push_back(RenderAction::Model(
+                        RenderModelAction::UpdateMaterials {
+                            model_index: folder_index,
+                            modl: model.model.find_modl().cloned(),
+                            matl: model.model.find_matl().cloned(),
+                        },
+                    ));
                 }
             }
 
@@ -1236,6 +1272,31 @@ impl SsbhApp {
                         self.ui_state.open_nutexb = None;
                         self.ui_state.nutexb.last_open = None;
                     }
+                }
+            }
+        }
+
+        if !pending_anim_edits.is_empty() {
+            let frame = self.animation_state.current_frame;
+            let should_loop = self.animation_state.should_loop;
+            for edit in &pending_anim_edits {
+                if crate::material_anim::apply_edit(&mut self.models, edit, frame, should_loop) {
+                    crate::material_anim::mark_anim_changed(&mut self.models, edit.anim_index);
+                }
+            }
+            self.animation_state.should_update_animations = true;
+        }
+
+        if save_material_anims {
+            let mut anims = overlay.unique_anims();
+            if let Some(target) = &keyframe_target
+                && !anims.contains(&target.anim_index)
+            {
+                anims.push(target.anim_index);
+            }
+            for anim_index in anims {
+                if crate::material_anim::save_animation(&self.models, anim_index) {
+                    crate::material_anim::clear_anim_changed(&mut self.models, anim_index);
                 }
             }
         }
@@ -2170,10 +2231,14 @@ fn add_new_adjb(model: &mut ModelFolderState) {
 }
 
 fn find_file_mut<'a, T>(files: &'a mut [(String, FileResult<T>)], name: &str) -> Option<&'a mut T> {
-    files
-        .iter_mut()
-        .find(|(f, _)| f == name)
-        .and_then(|(_, m)| m.as_mut())
+    if files.iter().any(|(f, d)| f == name && d.is_some()) {
+        files
+            .iter_mut()
+            .find(|(f, _)| f == name)
+            .and_then(|(_, m)| m.as_mut())
+    } else {
+        files.iter_mut().find_map(|(_, m)| m.as_mut())
+    }
 }
 
 pub fn warning_icon_text(name: &str) -> RichText {

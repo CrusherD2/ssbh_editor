@@ -262,21 +262,11 @@ fn enabled_animations<'a>(
 }
 
 fn model_skel(model: &crate::ModelFolderState) -> Option<&ssbh_data::skel_data::SkelData> {
-    model
-        .model
-        .skels
-        .iter()
-        .find(|(f, _)| f == "model.nusktb")
-        .and_then(|(_, m)| m.as_ref())
+    model.model.find_skel()
 }
 
 fn model_matl(model: &crate::ModelFolderState) -> Option<&ssbh_data::matl_data::MatlData> {
-    model
-        .model
-        .matls
-        .iter()
-        .find(|(f, _)| f == "model.numatb")
-        .and_then(|(_, m)| m.as_ref())
+    model.model.find_matl()
 }
 
 fn model_hlpb(

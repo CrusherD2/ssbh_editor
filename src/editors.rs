@@ -243,6 +243,7 @@ fn get_file_to_edit<T>(
 fn find_file<'a, T>(files: &'a [(String, FileResult<T>)], name: &str) -> Option<&'a T> {
     files
         .iter()
-        .find(|(f, _)| f == name)
+        .find(|(f, d)| f == name && d.is_some())
+        .or_else(|| files.iter().find(|(_, d)| d.is_some()))
         .and_then(|(_, m)| m.as_ref())
 }

@@ -20,7 +20,14 @@ pub fn show_folder_files(
 ) {
     // Avoid a confusing missing file error for animation or texture folders.
     let is_model = model.is_model_folder();
-    let required_file = |name| if is_model { Some(name) } else { None };
+    let is_pokken = crate::pokken::folder_has_pokken_files(&model.folder_path);
+    let required_file = |name| {
+        if is_model && !is_pokken {
+            Some(name)
+        } else {
+            None
+        }
+    };
 
     // Clicking a file opens the corresponding editor.
     // Set selected index so the editor remains open for the file.

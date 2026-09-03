@@ -2,7 +2,7 @@ use self::constraints::{apply_aim_constraint, apply_orient_constraint};
 use crate::{shader::skinning::AnimatedWorldTransforms, RenderMesh};
 use indexmap::IndexSet;
 use ssbh_data::{
-    anim_data::{GroupType, TrackValues, TransformFlags},
+    anim_data::{GroupType, TrackValues, TransformFlags, UvTransform},
     matl_data::MatlEntryData,
     prelude::*,
     skel_data::BoneData,
@@ -569,8 +569,15 @@ fn apply_material_track(
         // TODO: Update material parameters based on the type.
         match &track.values {
             TrackValues::Transform(_) => todo!(),
-            TrackValues::UvTransform(_) => {
-                // TODO: UV transforms?
+            TrackValues::UvTransform(v) => {
+                let uv = frame_value(v, frame);
+                if let Some(param) = changed_material
+                    .vectors
+                    .iter_mut()
+                    .find(|p| track.name == p.param_id.to_string())
+                {
+                    param.data = Vector4::new(uv.scale_u, uv.scale_v, uv.translate_u, uv.translate_v);
+                }
             }
             TrackValues::Float(v) => {
                 if let Some(param) = changed_material
@@ -655,6 +662,18 @@ impl Interpolate for Vector4 {
             .lerp(glam::Vec4::from(other.to_array()), factor)
             .to_array()
             .into()
+    }
+}
+
+impl Interpolate for UvTransform {
+    fn interpolate(&self, other: &Self, factor: f32) -> Self {
+        Self {
+            scale_u: self.scale_u.interpolate(&other.scale_u, factor),
+            scale_v: self.scale_v.interpolate(&other.scale_v, factor),
+            rotation: self.rotation.interpolate(&other.rotation, factor),
+            translate_u: self.translate_u.interpolate(&other.translate_u, factor),
+            translate_v: self.translate_v.interpolate(&other.translate_v, factor),
+        }
     }
 }
 

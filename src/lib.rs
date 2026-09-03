@@ -30,9 +30,11 @@ pub mod clipboard;
 pub mod editors;
 pub mod log;
 pub mod material;
+pub mod material_anim;
 pub mod mod_config;
 pub mod model_folder;
 pub mod path;
+pub mod pokken;
 pub mod preferences;
 pub mod presets;
 pub mod thumbnail;
@@ -540,7 +542,7 @@ impl Default for AnimationSlot {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AnimationIndex {
     pub folder_index: usize,
     pub anim_index: usize,
@@ -554,6 +556,15 @@ impl AnimationIndex {
         models
             .get(self.folder_index)
             .and_then(|m| m.model.anims.get(self.anim_index))
+    }
+
+    pub fn get_animation_mut<'a>(
+        &self,
+        models: &'a mut [ModelFolderState],
+    ) -> Option<&'a mut (String, FileResult<AnimData>)> {
+        models
+            .get_mut(self.folder_index)
+            .and_then(|m| m.model.anims.get_mut(self.anim_index))
     }
 }
 
@@ -873,7 +884,13 @@ fn hide_ink_meshes(render_model: &mut RenderModel) {
     }
 }
 
-fn save_file<T: SsbhData>(file: &T, folder_name: &Path, file_name: &str) -> bool {
+pub(crate) fn save_file<T: SsbhData>(file: &T, folder_name: &Path, file_name: &str) -> bool {
+    if crate::pokken::is_pokken_filename(file_name) {
+        error!(
+            "Refusing to overwrite Pokken source file {file_name} with Smash Ultimate data. Use Save As."
+        );
+        return false;
+    }
     let file_path = Path::new(folder_name).join(file_name);
     if let Err(e) = file.write_to_file(&file_path) {
         error!("Failed to save {file_path:?}: {e}");
