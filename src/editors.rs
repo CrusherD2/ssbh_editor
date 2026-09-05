@@ -10,6 +10,7 @@ use crate::{
 use egui::Context;
 use ssbh_data::prelude::*;
 use ssbh_wgpu::ModelFiles;
+use std::path::PathBuf;
 
 pub mod adj;
 pub mod anim;
@@ -48,10 +49,11 @@ impl Editor for AdjData {
         _: &mut Self::EditorState,
         _: bool,
     ) -> Option<EditorResponse> {
+        let save_folder = save_folder(model, &model.model.adjs, *open_file_index)?;
         let (name, adj) = get_file_to_edit(&mut model.model.adjs, *open_file_index)?;
         Some(adj_editor(
             ctx,
-            &model.folder_path,
+            &save_folder,
             name,
             adj,
             find_file(&model.model.meshes, "model.numshb"),
@@ -79,10 +81,11 @@ impl Editor for HlpbData {
         state: &mut Self::EditorState,
         _: bool,
     ) -> Option<EditorResponse> {
+        let save_folder = save_folder(model, &model.model.hlpbs, *open_file_index)?;
         let (name, hlpb) = get_file_to_edit(&mut model.model.hlpbs, *open_file_index)?;
         Some(hlpb_editor(
             ctx,
-            &model.folder_path,
+            &save_folder,
             name,
             hlpb,
             find_file(&model.model.skels, "model.nusktb"),
@@ -105,10 +108,11 @@ impl Editor for SkelData {
         state: &mut Self::EditorState,
         dark_mode: bool,
     ) -> Option<EditorResponse> {
+        let save_folder = save_folder(model, &model.model.skels, *open_file_index)?;
         let (name, skel) = get_file_to_edit(&mut model.model.skels, *open_file_index)?;
         Some(skel_editor(
             ctx,
-            &model.folder_path,
+            &save_folder,
             name,
             skel,
             state,
@@ -131,8 +135,9 @@ impl Editor for AnimData {
         state: &mut Self::EditorState,
         _: bool,
     ) -> Option<EditorResponse> {
+        let save_folder = save_folder(model, &model.model.anims, *open_file_index)?;
         let (name, anim) = get_file_to_edit(&mut model.model.anims, *open_file_index)?;
-        Some(anim_editor(ctx, &model.folder_path, name, anim, state))
+        Some(anim_editor(ctx, &save_folder, name, anim, state))
     }
 
     fn set_changed(response: &EditorResponse, changed: &mut FileChanged, index: usize) {
@@ -150,10 +155,11 @@ impl Editor for MeshExData {
         _: &mut Self::EditorState,
         _: bool,
     ) -> Option<EditorResponse> {
+        let save_folder = save_folder(model, &model.model.meshexes, *open_file_index)?;
         let (name, meshex) = get_file_to_edit(&mut model.model.meshexes, *open_file_index)?;
         Some(meshex_editor(
             ctx,
-            &model.folder_path,
+            &save_folder,
             name,
             meshex,
             find_file(&model.model.meshes, "model.numshb"),
@@ -175,10 +181,11 @@ impl Editor for MeshData {
         state: &mut Self::EditorState,
         dark_mode: bool,
     ) -> Option<EditorResponse> {
+        let save_folder = save_folder(model, &model.model.meshes, *open_file_index)?;
         let (name, mesh) = get_file_to_edit(&mut model.model.meshes, *open_file_index)?;
         Some(mesh_editor(
             ctx,
-            &model.folder_path,
+            &save_folder,
             name,
             mesh,
             find_file(&model.model.skels, "model.nusktb"),
@@ -207,10 +214,11 @@ impl Editor for ModlData {
         state: &mut Self::EditorState,
         dark_mode: bool,
     ) -> Option<EditorResponse> {
+        let save_folder = save_folder(model, &model.model.modls, *open_file_index)?;
         let (name, modl) = get_file_to_edit(&mut model.model.modls, *open_file_index)?;
         Some(modl_editor(
             ctx,
-            &model.folder_path,
+            &save_folder,
             name,
             modl,
             find_file(&model.model.meshes, "model.numshb"),
@@ -229,6 +237,15 @@ impl Editor for ModlData {
     fn set_changed(response: &EditorResponse, changed: &mut FileChanged, index: usize) {
         response.set_changed(&mut changed.modls[index])
     }
+}
+
+fn save_folder<T>(
+    model: &ModelFolderState,
+    files: &ModelFiles<T>,
+    index: Option<usize>,
+) -> Option<PathBuf> {
+    let name = &files.get(index?)?.0;
+    Some(model.save_folder_for(name).to_path_buf())
 }
 
 fn get_file_to_edit<T>(

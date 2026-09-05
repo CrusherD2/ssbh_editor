@@ -271,7 +271,7 @@ pub fn save_animation(models: &[ModelFolderState], anim_index: AnimationIndex) -
     let Some((name, Some(anim))) = model.model.anims.get(anim_index.anim_index) else {
         return false;
     };
-    crate::save_file(anim, &model.folder_path, name)
+    crate::save_file(anim, model.save_folder_for(name), name)
 }
 
 pub fn mark_anim_changed(models: &mut [ModelFolderState], anim_index: AnimationIndex) {

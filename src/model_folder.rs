@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use ssbh_wgpu::{ModelFolder, SharedRenderData, swing::SwingPrc};
 
@@ -10,6 +13,8 @@ pub struct FolderAltState {
     pub found_alts: Vec<AltInfo>,
     pub selected_alt: Option<String>,
     pub base_alt_name: Option<String>,
+    /// When a recolor overlays a file, Save writes to that alt folder instead of the base.
+    pub overlaid_save_folders: HashMap<String, PathBuf>,
 }
 
 #[derive(Clone)]
@@ -98,6 +103,16 @@ impl ModelFolderState {
         self.changed = FileChanged::from_model(&self.model);
         self.swing_prc = SwingPrc::from_file(self.folder_path.join("swing.prc"));
         self.alt_preview.selected_alt = self.alt_preview.base_alt_name.clone();
+        self.alt_preview.overlaid_save_folders.clear();
+    }
+
+    /// Folder used when saving `file_name`. Overlaid recolor files save to the alt path.
+    pub fn save_folder_for(&self, file_name: &str) -> &Path {
+        self.alt_preview
+            .overlaid_save_folders
+            .get(file_name)
+            .map(PathBuf::as_path)
+            .unwrap_or(self.folder_path.as_path())
     }
 }
 

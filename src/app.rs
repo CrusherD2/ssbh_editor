@@ -1069,57 +1069,64 @@ impl SsbhApp {
             && let Some(model) = self.models.get_mut(folder_index)
         {
             // TODO: Group added state and implement the Editor trait.
-            if let Some(matl_index) = self.ui_state.open_matl
-                && let Some((name, Some(matl))) = model.model.matls.get_mut(matl_index)
-            {
-                let output = matl_editor(
-                    ctx,
-                    &model.folder_path,
-                    name,
-                    &mut self.ui_state.matl_editor,
-                    matl,
-                    find_file_mut(&mut model.model.modls, "model.numdlb"),
-                    model
-                        .validation
-                        .matl_errors
-                        .get(&matl_index)
-                        .map(|e| e.as_slice())
-                        .unwrap_or_default(),
-                    &model.thumbnails,
-                    &self.default_thumbnails,
-                    render_state.shared_data.database(),
-                    &mut self.material_presets,
-                    &self.default_presets,
-                    self.red_checkerboard,
-                    self.yellow_checkerboard,
-                    self.preferences.dark_mode,
-                    &overlay,
-                    keyframe_target.as_ref(),
-                );
-                pending_anim_edits = output.anim_edits;
-                save_material_anims = output.save_anims;
-                let response = output.response;
-                // TODO: This modifies the model.numdlb when renaming materials.
-                response.set_changed(&mut model.changed.matls[matl_index]);
-                file_changed |= response.changed;
+            if let Some(matl_index) = self.ui_state.open_matl {
+                let save_folder = model
+                    .model
+                    .matls
+                    .get(matl_index)
+                    .map(|(name, _)| model.save_folder_for(name).to_path_buf());
+                if let Some((name, Some(matl))) = model.model.matls.get_mut(matl_index)
+                    && let Some(save_folder) = save_folder.as_ref()
+                {
+                    let output = matl_editor(
+                        ctx,
+                        save_folder,
+                        name,
+                        &mut self.ui_state.matl_editor,
+                        matl,
+                        find_file_mut(&mut model.model.modls, "model.numdlb"),
+                        model
+                            .validation
+                            .matl_errors
+                            .get(&matl_index)
+                            .map(|e| e.as_slice())
+                            .unwrap_or_default(),
+                        &model.thumbnails,
+                        &self.default_thumbnails,
+                        render_state.shared_data.database(),
+                        &mut self.material_presets,
+                        &self.default_presets,
+                        self.red_checkerboard,
+                        self.yellow_checkerboard,
+                        self.preferences.dark_mode,
+                        &overlay,
+                        keyframe_target.as_ref(),
+                    );
+                    pending_anim_edits = output.anim_edits;
+                    save_material_anims = output.save_anims;
+                    let response = output.response;
+                    // TODO: This modifies the model.numdlb when renaming materials.
+                    response.set_changed(&mut model.changed.matls[matl_index]);
+                    file_changed |= response.changed;
 
-                if !response.open {
-                    // Close the window.
-                    self.ui_state.open_matl = None;
-                }
+                    if !response.open {
+                        // Close the window.
+                        self.ui_state.open_matl = None;
+                    }
 
-                // Update on change to avoid costly state changes every frame.
-                if response.changed {
-                    // Reassign materials in case material or shader labels changed.
-                    // This is necessary for error checkerboards to display properly.
-                    // Perform a cheap clone to avoid lifetime issues.
-                    self.render_actions.push_back(RenderAction::Model(
-                        RenderModelAction::UpdateMaterials {
-                            model_index: folder_index,
-                            modl: model.model.find_modl().cloned(),
-                            matl: model.model.find_matl().cloned(),
-                        },
-                    ));
+                    // Update on change to avoid costly state changes every frame.
+                    if response.changed {
+                        // Reassign materials in case material or shader labels changed.
+                        // This is necessary for error checkerboards to display properly.
+                        // Perform a cheap clone to avoid lifetime issues.
+                        self.render_actions.push_back(RenderAction::Model(
+                            RenderModelAction::UpdateMaterials {
+                                model_index: folder_index,
+                                modl: model.model.find_modl().cloned(),
+                                matl: model.model.find_matl().cloned(),
+                            },
+                        ));
+                    }
                 }
             }
 
@@ -1222,12 +1229,15 @@ impl SsbhApp {
             }
 
             if let Some(nutexb_index) = self.ui_state.open_nutexb {
-                let folder_path = model.folder_path.clone();
                 let file_name = model
                     .model
                     .nutexbs
                     .get(nutexb_index)
                     .map(|(name, _)| name.clone());
+                let folder_path = file_name
+                    .as_ref()
+                    .map(|name| model.save_folder_for(name).to_path_buf())
+                    .unwrap_or_else(|| model.folder_path.clone());
 
                 let open_key = (folder_index, nutexb_index);
                 if self.ui_state.nutexb.last_open != Some(open_key) {
@@ -1451,11 +1461,19 @@ impl SsbhApp {
             return;
         }
 
-        let old_path = model.folder_path.join(&old_name);
-        let new_path = model.folder_path.join(&new_name);
+        let save_folder = model.save_folder_for(&old_name).to_path_buf();
+        let old_path = save_folder.join(&old_name);
+        let new_path = save_folder.join(&new_name);
         if let Err(e) = std::fs::rename(&old_path, &new_path) {
             error!("Failed to rename {old_name:?} to {new_name:?}: {e}");
             return;
+        }
+
+        if let Some(folder) = model.alt_preview.overlaid_save_folders.remove(&old_name) {
+            model
+                .alt_preview
+                .overlaid_save_folders
+                .insert(new_name.clone(), folder);
         }
 
         if let Some((name, _)) = model.model.nutexbs.get_mut(file_index) {

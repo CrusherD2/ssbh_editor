@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## unreleased
 
+## 0.11.17 - 2026-09-05
+### Fixed
+* Saving a file while previewing a recolor writes to that alt folder (for example `c81`) instead of the base folder (`c80`).
+
 ## 0.11.16 - 2026-09-02
 ### Added
 * The Matl Editor highlights parameters driven by a loaded material animation in yellow, labels the animation name, and can edit and save those values back to the `.nuanmb`. Right-click a parameter and choose **Add Keyframe** to add that material to the animation.

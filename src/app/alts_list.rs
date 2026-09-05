@@ -90,7 +90,7 @@ pub fn alts_list(app: &mut SsbhApp, ui: &mut Ui) {
                 if ui
                     .button("🔍 Look for Recolors")
                     .on_hover_text(
-                        "Search sibling folders. Uses config.json shared files when present. Selecting an alt overlays its changed files onto the loaded model.",
+                        "Search sibling folders. Uses config.json shared files when present. Selecting an alt overlays its changed files onto the loaded model. Saving an overlaid file writes to that alt folder, not the base.",
                     )
                     .clicked()
                 {
@@ -252,6 +252,9 @@ fn apply_alt_files(model: &mut ModelFolderState, alt: &AltInfo) {
 
     let alt_model = load_model_folder_with_config(&alt.path, alt_resolver.as_ref());
     load_preview_folder(model, &base_folder, base_resolver.as_ref());
+    model.alt_preview.overlaid_save_folders.clear();
+
+    let saving_to_alt = alt.path != base_folder;
 
     for file_name in &alt.matching_files {
         let Some(base_path) = resolve_slot_file(&base_folder, base_resolver.as_ref(), file_name) else {
@@ -265,6 +268,12 @@ fn apply_alt_files(model: &mut ModelFolderState, alt: &AltInfo) {
         }
         copy_model_file(&mut model.model, &alt_model, file_name);
         mark_file_changed(&mut model.changed, &model.model, file_name);
+        if saving_to_alt {
+            model
+                .alt_preview
+                .overlaid_save_folders
+                .insert(file_name.clone(), alt.path.clone());
+        }
     }
 
     let base_swing = resolve_slot_file(&base_folder, base_resolver.as_ref(), "swing.prc")
@@ -290,6 +299,7 @@ fn restore_base_files(model: &mut ModelFolderState) {
     let base_resolver = slot_resolver(mod_root.as_deref(), config.as_ref(), &base_folder);
 
     load_preview_folder(model, &base_folder, base_resolver.as_ref());
+    model.alt_preview.overlaid_save_folders.clear();
 
     model.model_translation = translation;
     model.model_rotation = rotation;
