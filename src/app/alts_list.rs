@@ -90,7 +90,7 @@ pub fn alts_list(app: &mut SsbhApp, ui: &mut Ui) {
                 if ui
                     .button("🔍 Look for Recolors")
                     .on_hover_text(
-                        "Search sibling folders. Uses config.json shared files when present. Selecting an alt overlays its changed files onto the loaded model. Saving an overlaid file writes to that alt folder, not the base.",
+                        "Search sibling folders. Uses config.json shared files when present. Selecting an alt loads that slot's matching files for editing and Save.",
                     )
                     .clicked()
                 {
@@ -257,22 +257,27 @@ fn apply_alt_files(model: &mut ModelFolderState, alt: &AltInfo) {
     let saving_to_alt = alt.path != base_folder;
 
     for file_name in &alt.matching_files {
-        let Some(base_path) = resolve_slot_file(&base_folder, base_resolver.as_ref(), file_name) else {
-            continue;
-        };
         let Some(alt_path) = resolve_slot_file(&alt.path, alt_resolver.as_ref(), file_name) else {
             continue;
         };
-        if files_are_identical(&base_path, &alt_path) {
-            continue;
-        }
-        copy_model_file(&mut model.model, &alt_model, file_name);
-        mark_file_changed(&mut model.changed, &model.model, file_name);
+        let differs_from_base = resolve_slot_file(&base_folder, base_resolver.as_ref(), file_name)
+            .map(|base_path| !files_are_identical(&base_path, &alt_path))
+            .unwrap_or(true);
+
         if saving_to_alt {
+            // Previewing another slot: editors and Save always target that alt's files,
+            // even when the bytes currently match the base.
             model
                 .alt_preview
                 .overlaid_save_folders
                 .insert(file_name.clone(), alt.path.clone());
+            copy_model_file(&mut model.model, &alt_model, file_name);
+            if differs_from_base {
+                mark_file_changed(&mut model.changed, &model.model, file_name);
+            }
+        } else if differs_from_base {
+            copy_model_file(&mut model.model, &alt_model, file_name);
+            mark_file_changed(&mut model.changed, &model.model, file_name);
         }
     }
 

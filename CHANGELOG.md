@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## unreleased
 
+## 0.11.18 - 2026-09-05
+### Fixed
+* Selecting a recolor now always edits and saves that alt's matching files (for example `c81/model.numatb`), even when they currently match the base slot.
+
 ## 0.11.17 - 2026-09-05
 ### Fixed
 * Saving a file while previewing a recolor writes to that alt folder (for example `c81`) instead of the base folder (`c80`).

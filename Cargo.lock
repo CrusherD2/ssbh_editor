@@ -5076,7 +5076,7 @@ dependencies = [
 
 [[package]]
 name = "ssbh_editor"
-version = "0.11.17"
+version = "0.11.18"
 dependencies = [
  "anyhow",
  "approx",
