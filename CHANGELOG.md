@@ -3,7 +3,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## unreleased
+## 0.11.19 - 2026-10-31
 ### Fixed
 * The color picker eyedropper can grab a pixel from other windows, not only from inside the editor.
 
@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 * The Nutexb Viewer has an **Invert** button next to each lightness slider to invert that channel in the texture.
 * Color pickers accept a hex code such as `c95050` and have an eyedropper that samples pixels in the window or anywhere else on the screen.
 * The Animations tab has **Add visibility slot**. The slot layers visibility and material tracks on top of the motion slots, so a costume or expression animation can show and hide meshes without replacing Slot 0's movement.
+* Repeated meshes whose names end in `_VIS_O_OBJShape` collapse into one closed group. The group name drops that suffix (`goku_baseform_VIS_O_OBJShape` becomes `goku_baseform`). Longer names join that group (`goku_baseform_hair` sits inside `goku_baseform`). The group eye shows or hides every mesh in it, and expanding the group lists each mesh by its own name.
 
 ## 0.11.18 - 2026-09-05
 ### Fixed

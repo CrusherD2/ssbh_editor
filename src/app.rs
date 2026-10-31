@@ -52,7 +52,7 @@ use ssbh_data::{adj_data::AdjEntryData, matl_data::MatlEntryData};
 use ssbh_wgpu::{RenderModel, next_frame};
 use std::sync::LazyLock;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -2312,10 +2312,26 @@ fn mesh_list(app: &mut SsbhApp, ui: &mut Ui, render_state: &mut RenderState) {
                         ui.visuals_mut().widgets.noninteractive.bg_stroke.width = 0.0;
                         ui.spacing_mut().indent = 24.0;
                         ui.indent("indent", |ui| {
-                            for mesh in &mut render_model.meshes {
-                                mesh.is_selected |= ui
-                                    .add(EyeCheckBox::new(&mut mesh.is_visible, &mesh.name))
-                                    .hovered();
+                            let entries = {
+                                let names: Vec<&str> = render_model
+                                    .meshes
+                                    .iter()
+                                    .map(|mesh| mesh.name.as_str())
+                                    .collect();
+                                mesh_list_entries(&names)
+                            };
+                            for entry in entries {
+                                match entry {
+                                    MeshListEntry::Single(index) => {
+                                        let mesh = &mut render_model.meshes[index];
+                                        mesh.is_selected |= ui
+                                            .add(EyeCheckBox::new(&mut mesh.is_visible, &mesh.name))
+                                            .hovered();
+                                    }
+                                    MeshListEntry::Group { label, indices } => {
+                                        show_mesh_group(ui, i, render_model, &label, &indices);
+                                    }
+                                }
                             }
                         });
                     });
@@ -2324,6 +2340,133 @@ fn mesh_list(app: &mut SsbhApp, ui: &mut Ui, render_state: &mut RenderState) {
         let state = CollapsingState::load_with_default_open(ui, id, true);
         folder.is_meshlist_open = state.is_open();
     }
+}
+
+/// Smash visibility meshes repeat one object name per subindex, ending in this suffix.
+const VIS_OBJ_SUFFIX: &str = "_VIS_O_OBJShape";
+
+enum MeshListEntry {
+    Single(usize),
+    Group { label: String, indices: Vec<usize> },
+}
+
+fn mesh_key(name: &str) -> &str {
+    name.strip_suffix(VIS_OBJ_SUFFIX).unwrap_or(name)
+}
+
+/// Longest mesh name that `key` extends, split on `_`.
+/// `goku_ssj1` does not extend `goku_ssj`, because the next character is not `_`.
+fn longest_prefix_parent<'a>(key: &str, keys: &HashSet<&'a str>) -> Option<&'a str> {
+    let mut best: Option<&str> = None;
+    for other in keys {
+        let other = *other;
+        if other != key
+            && key.starts_with(other)
+            && key[other.len()..].starts_with('_')
+            && best
+                .map(|current| other.len() > current.len())
+                .unwrap_or(true)
+        {
+            best = Some(other);
+        }
+    }
+    best
+}
+
+fn family_root<'a>(key: &'a str, parent: &HashMap<&'a str, &'a str>) -> &'a str {
+    let mut current = key;
+    while let Some(next) = parent.get(current) {
+        current = *next;
+    }
+    current
+}
+
+/// Collapse a mesh with the meshes whose names extend it.
+/// `goku_baseform_hair` and `goku_baseform_hair_FLIP` join `goku_baseform`.
+/// The group is placed at the first mesh in that family. A name with no relatives stays one row.
+fn mesh_list_entries(names: &[&str]) -> Vec<MeshListEntry> {
+    let keys: Vec<&str> = names.iter().copied().map(mesh_key).collect();
+    let key_set: HashSet<&str> = keys.iter().copied().collect();
+
+    let mut parent: HashMap<&str, &str> = HashMap::new();
+    for key in &key_set {
+        if let Some(prefix) = longest_prefix_parent(key, &key_set) {
+            parent.insert(key, prefix);
+        }
+    }
+
+    let mut families: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (index, key) in keys.iter().enumerate() {
+        families.entry(family_root(key, &parent)).or_default().push(index);
+    }
+
+    let mut emitted = HashSet::new();
+    let mut entries = Vec::new();
+    for key in &keys {
+        let root = family_root(key, &parent);
+        if !emitted.insert(root) {
+            continue;
+        }
+        let indices = families.remove(root).unwrap_or_default();
+        if indices.len() == 1 {
+            entries.push(MeshListEntry::Single(indices[0]));
+        } else {
+            entries.push(MeshListEntry::Group {
+                label: root.to_string(),
+                indices,
+            });
+        }
+    }
+    entries
+}
+
+fn show_mesh_group(
+    ui: &mut Ui,
+    folder_index: usize,
+    render_model: &mut RenderModel,
+    label: &str,
+    indices: &[usize],
+) {
+    let id = ui
+        .make_persistent_id("meshgroup")
+        .with(folder_index)
+        .with(label);
+    let state = CollapsingState::load_with_default_open(ui, id, false);
+
+    // Open while any mesh in the group is showing. A click writes that state onto every mesh.
+    let mut group_visible = indices
+        .iter()
+        .any(|&index| render_model.meshes[index].is_visible);
+    let mut toggled = false;
+    let mut hovered = false;
+    let header = state.show_header(ui, |ui| {
+        let response = ui.add(EyeCheckBox::new(&mut group_visible, label));
+        toggled = response.changed();
+        hovered = response.hovered();
+    });
+    if toggled {
+        for &index in indices {
+            render_model.meshes[index].is_visible = group_visible;
+        }
+    }
+    if hovered {
+        for &index in indices {
+            render_model.meshes[index].is_selected = true;
+        }
+    }
+
+    header.body(|ui| {
+        ui.visuals_mut().widgets.noninteractive.bg_stroke.width = 0.0;
+        ui.spacing_mut().indent = 18.0;
+        ui.indent(id, |ui| {
+            for &index in indices {
+                let mesh = &mut render_model.meshes[index];
+                mesh.is_selected |= ui
+                    .add(EyeCheckBox::new(&mut mesh.is_visible, &mesh.name))
+                    .hovered();
+            }
+        });
+    });
 }
 
 fn log_level_icon(ui: &mut Ui, level: &log::Level) {
@@ -2375,4 +2518,50 @@ fn next_playback_frame(
         };
     }
     frame
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MeshListEntry, mesh_list_entries};
+
+    #[test]
+    fn similar_vis_names_join_the_shorter_mesh_group() {
+        let names = [
+            "body_VIS_O_OBJShape",
+            "goku_baseform_VIS_O_OBJShape",
+            "goku_baseform_VIS_O_OBJShape",
+            "chest_VIS_O_OBJShape",
+            "goku_baseform_hair_VIS_O_OBJShape",
+            "goku_baseform_VIS_O_OBJShape",
+            "goku_baseform_hair_FLIP_VIS_O_OBJShape",
+            "sword",
+            "goku_ssj_VIS_O_OBJShape",
+            "goku_ssj1_VIS_O_OBJShape",
+            "goku_ssj1_hair_VIS_O_OBJShape",
+        ];
+
+        let entries = mesh_list_entries(&names);
+
+        assert!(matches!(entries[0], MeshListEntry::Single(0)));
+        match &entries[1] {
+            MeshListEntry::Group { label, indices } => {
+                assert_eq!(label, "goku_baseform");
+                assert_eq!(indices, &[1, 2, 4, 5, 6]);
+            }
+            MeshListEntry::Single(_) => {
+                panic!("expected goku_baseform to include the hair meshes")
+            }
+        }
+        assert!(matches!(entries[2], MeshListEntry::Single(3)));
+        assert!(matches!(entries[3], MeshListEntry::Single(7)));
+        assert!(matches!(entries[4], MeshListEntry::Single(8)));
+        match &entries[5] {
+            MeshListEntry::Group { label, indices } => {
+                assert_eq!(label, "goku_ssj1");
+                assert_eq!(indices, &[9, 10]);
+            }
+            MeshListEntry::Single(_) => panic!("expected goku_ssj1_hair inside goku_ssj1"),
+        }
+        assert_eq!(entries.len(), 6);
+    }
 }
