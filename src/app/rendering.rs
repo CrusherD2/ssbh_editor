@@ -1,6 +1,6 @@
 use ssbh_wgpu::{
     CameraTransforms, SsbhRenderer,
-    animation::{AnimatedBone, AnimationTransforms, camera::animate_camera, animate_skel_inner},
+    animation::{AnimatedBone, AnimationTransforms, animate_skel_inner, camera::animate_camera},
 };
 
 use crate::{CameraState, CameraValues, RenderState};
@@ -89,6 +89,8 @@ impl SsbhApp {
                     );
                 }
             }
+            self.swing_state.previews.clear();
+            self.animation_state.should_update_animations = true;
             self.swing_state.should_update_swing = false;
         }
 
@@ -158,6 +160,9 @@ impl SsbhApp {
     }
 
     pub fn animate_models(&mut self, queue: &wgpu::Queue, render_state: &mut RenderState) {
+        if !self.animation_state.is_playing && self.animation_state.should_update_animations {
+            self.swing_state.previews.clear();
+        }
         let animate_helper_bones = self.animation_state.animate_helper_bones;
         let animate_swing_bones = self.animation_state.animate_swing_bones;
 
@@ -171,7 +176,8 @@ impl SsbhApp {
 
             render_model.apply_anims_with_skel_edit(
                 queue,
-                animations,
+                animations.motion.iter().copied(),
+                animations.visibility.iter().copied(),
                 model_skel(model),
                 model_matl(model),
                 model_hlpb(model, self.enable_helper_bones),
@@ -205,7 +211,8 @@ impl SsbhApp {
 
             victim_render.apply_anims_with_skel_edit(
                 queue,
-                animations,
+                animations.motion.iter().copied(),
+                animations.visibility.iter().copied(),
                 Some(victim_skel),
                 model_matl(victim_model),
                 model_hlpb(victim_model, self.enable_helper_bones),
@@ -217,6 +224,33 @@ impl SsbhApp {
                     skip_prefixed_bone_anims(bones, animate_helper_bones, animate_swing_bones)
                 },
             );
+        }
+        if self.swing_state.preview_enabled {
+            for (i, (render_model, model)) in render_state
+                .render_models
+                .iter_mut()
+                .zip(&self.models)
+                .enumerate()
+            {
+                let Some(prc) = self
+                    .swing_state
+                    .selected_swing_folders
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .and_then(|index| self.models.get(index))
+                    .and_then(|model| model.swing_prc.as_ref())
+                else {
+                    continue;
+                };
+                let Some(skel) = model.model.find_skel() else {
+                    continue;
+                };
+                let preview = self.swing_state.previews.entry(i).or_default();
+                render_model.apply_world_transform_edits(queue, Some(skel), |worlds| {
+                    preview.apply(prc, skel, self.animation_state.current_frame, worlds);
+                });
+            }
         }
     }
 
@@ -246,19 +280,32 @@ impl SsbhApp {
 const THROWN_VICTIM_BONE: &str = "rot";
 const THROWN_ATTACKER_BONE: &str = "throw";
 
+struct EnabledAnims<'a> {
+    motion: Vec<&'a ssbh_data::anim_data::AnimData>,
+    visibility: Vec<&'a ssbh_data::anim_data::AnimData>,
+}
+
 fn enabled_animations<'a>(
     model_animations: &'a [crate::AnimationSlot],
     models: &'a [crate::ModelFolderState],
-) -> impl Iterator<Item = &'a ssbh_data::anim_data::AnimData> + Clone {
-    model_animations
-        .iter()
-        .filter(|anim_slot| anim_slot.is_enabled)
-        .filter_map(|anim_slot| {
-            anim_slot
-                .animation
-                .and_then(|anim_index| anim_index.get_animation(models))
-                .and_then(|(_, a)| a.as_ref())
-        })
+) -> EnabledAnims<'a> {
+    let mut motion = Vec::new();
+    let mut visibility = Vec::new();
+    for slot in model_animations.iter().filter(|slot| slot.is_enabled) {
+        let Some(anim) = slot
+            .animation
+            .and_then(|anim_index| anim_index.get_animation(models))
+            .and_then(|(_, anim)| anim.as_ref())
+        else {
+            continue;
+        };
+        if slot.visibility_only {
+            visibility.push(anim);
+        } else {
+            motion.push(anim);
+        }
+    }
+    EnabledAnims { motion, visibility }
 }
 
 fn model_skel(model: &crate::ModelFolderState) -> Option<&ssbh_data::skel_data::SkelData> {

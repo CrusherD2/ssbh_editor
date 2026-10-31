@@ -1,5 +1,6 @@
-use super::pipeline::{insert_pipeline_pair, PipelineKey};
+use super::pipeline::{PipelineKey, insert_pipeline_pair};
 use crate::{
+    DeviceBufferExt, ModelFiles, RenderMesh, RenderModel, ShaderDatabase, SharedRenderData,
     animation::AnimationTransforms,
     bone_rendering::*,
     model::{BoneRenderData, SamplerCache},
@@ -9,8 +10,7 @@ use crate::{
         default_material_uniforms_bind_group, default_uniforms_buffer,
         material_uniforms_bind_group, per_material, uniforms_buffer,
     },
-    vertex::{buffer0, buffer1, combined_mesh_buffers, skin_weights, CombinedMeshBuffers},
-    DeviceBufferExt, ModelFiles, RenderMesh, RenderModel, ShaderDatabase, SharedRenderData,
+    vertex::{CombinedMeshBuffers, buffer0, buffer1, combined_mesh_buffers, skin_weights},
 };
 use encase::{DynamicStorageBuffer, ShaderType};
 use log::{error, info};
@@ -162,6 +162,7 @@ impl<'a> RenderMeshSharedData<'a> {
             bone_render_data,
             mesh_buffers: buffer_data,
             animation_transforms: Box::new(animation_transforms),
+            rest_world_inv: None,
             swing_render_data,
             per_model_bind_group,
             per_model_buffer,
@@ -224,8 +225,12 @@ impl<'a> RenderMeshSharedData<'a> {
         );
 
         let bone_data = bone_bind_group1(device, world_transforms, &bone_colors, model_transform);
-        let joint_data =
-            bone_bind_group1(device, &joint_world_transforms, &bone_colors, model_transform);
+        let joint_data = bone_bind_group1(
+            device,
+            &joint_world_transforms,
+            &bone_colors,
+            model_transform,
+        );
         let bone_bind_groups = bone_bind_groups(device, self.skel);
 
         BoneRenderData {

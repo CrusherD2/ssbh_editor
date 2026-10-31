@@ -37,6 +37,7 @@ pub mod path;
 pub mod pokken;
 pub mod preferences;
 pub mod presets;
+pub mod swing_preview;
 pub mod thumbnail;
 pub mod update;
 pub mod validation;
@@ -451,6 +452,8 @@ impl LightingData {
 
 #[derive(Default)]
 pub struct SwingState {
+    pub preview_enabled: bool,
+    pub previews: BTreeMap<usize, swing_preview::Preview>,
     pub selected_swing_folders: Vec<Option<usize>>,
     pub should_update_swing: bool,
 
@@ -523,6 +526,9 @@ impl Default for AnimationState {
 #[derive(Clone)]
 pub struct AnimationSlot {
     pub is_enabled: bool,
+    /// Visibility and material tracks from this slot play over the motion slots.
+    /// Bone transforms in the selected animation are left unused.
+    pub visibility_only: bool,
     pub animation: Option<AnimationIndex>,
 }
 
@@ -531,7 +537,16 @@ impl AnimationSlot {
         // Don't assign an animation to prompt the user to select one.
         Self {
             is_enabled: true,
+            visibility_only: false,
             animation: None,
+        }
+    }
+
+    /// A slot that layers visibility and material tracks on top of the motion slots.
+    pub fn visibility() -> Self {
+        Self {
+            visibility_only: true,
+            ..Self::new()
         }
     }
 }

@@ -12,6 +12,27 @@ use egui::{
 use ssbh_wgpu::swing::*;
 
 pub fn swing_list(app: &mut SsbhApp, ui: &mut Ui) {
+    if ui
+        .checkbox(
+            &mut app.swing_state.preview_enabled,
+            "Experimental swing motion",
+        )
+        .changed()
+    {
+        app.swing_state.previews.clear();
+        app.animation_state.should_update_animations = true;
+    }
+    if app.swing_state.preview_enabled {
+        ui.label("Prototype only: provisional gravity and angle constraints. No collisions, wind, or stage physics. Not an in-game accuracy check.");
+        ui.label("Play an animation to simulate. Seeking or looping resets the motion.");
+        if ui.button("Reset swing motion").clicked() {
+            app.swing_state.previews.clear();
+            app.animation_state.should_update_animations = true;
+        }
+        for preview in app.swing_state.previews.values() {
+            ui.label(&preview.status);
+        }
+    }
     // TODO: Add state for tracking the visible and hovered items.
     // Only assign swing.prc data to model folders.
     for (i, model) in app

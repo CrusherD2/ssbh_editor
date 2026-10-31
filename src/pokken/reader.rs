@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use half::f16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

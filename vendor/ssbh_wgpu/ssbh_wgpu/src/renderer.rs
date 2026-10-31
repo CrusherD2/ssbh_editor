@@ -780,7 +780,7 @@ impl SsbhRenderer {
         });
         skinning_pass.set_pipeline(&self.skinning_pipeline);
 
-        for model in render_models {
+        for model in render_models.filter(|m| m.is_visible) {
             crate::model::dispatch_skinning(
                 &model.meshes,
                 &mut skinning_pass,
@@ -801,7 +801,7 @@ impl SsbhRenderer {
             timestamp_writes: None,
         });
         renormal_pass.set_pipeline(&self.renormal_pipeline);
-        for model in render_models {
+        for model in render_models.filter(|m| m.is_visible) {
             crate::model::dispatch_renormal(&model.meshes, &mut renormal_pass);
         }
     }

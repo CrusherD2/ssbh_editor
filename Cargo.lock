@@ -5103,6 +5103,7 @@ dependencies = [
  "octocrab",
  "open",
  "pico-args",
+ "prc-rs",
  "pretty_assertions",
  "reqwest",
  "rfd",
@@ -5113,6 +5114,7 @@ dependencies = [
  "ssbh_wgpu",
  "strip-ansi-escapes",
  "strum 0.24.1",
+ "swing-reference",
  "thiserror 2.0.18",
  "tokio",
  "wgpu",
@@ -5280,6 +5282,10 @@ dependencies = [
  "yazi",
  "zeno",
 ]
+
+[[package]]
+name = "swing-reference"
+version = "0.0.0"
 
 [[package]]
 name = "syn"

@@ -3,6 +3,7 @@ use std::str::FromStr;
 use crate::{
     path::application_dir,
     preferences::{AppPreferences, GraphicsBackend},
+    widgets::color_edit_button_srgb,
 };
 
 use egui::{
@@ -61,9 +62,7 @@ fn edit_preferences(ui: &mut Ui, preferences: &mut AppPreferences) -> bool {
         .checkbox(&mut preferences.dark_mode, "Dark Mode")
         .changed();
     ui.horizontal(|ui| {
-        changed |= ui
-            .color_edit_button_srgb(&mut preferences.viewport_color)
-            .changed();
+        changed |= color_edit_button_srgb(ui, &mut preferences.viewport_color).changed();
         ui.label("Viewport Background");
     });
     changed |= ui

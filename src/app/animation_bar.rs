@@ -181,8 +181,20 @@ fn region_select_icon_button(ui: &mut Ui, selected: bool) -> egui::Response {
     let stroke = Stroke::new(1.5, visuals.fg_stroke.color);
     let arm = 4.5;
     let painter = ui.painter();
-    draw_corner(painter, icon.left_top(), Vec2::new(arm, 0.0), Vec2::new(0.0, arm), stroke);
-    draw_corner(painter, icon.right_top(), Vec2::new(-arm, 0.0), Vec2::new(0.0, arm), stroke);
+    draw_corner(
+        painter,
+        icon.left_top(),
+        Vec2::new(arm, 0.0),
+        Vec2::new(0.0, arm),
+        stroke,
+    );
+    draw_corner(
+        painter,
+        icon.right_top(),
+        Vec2::new(-arm, 0.0),
+        Vec2::new(0.0, arm),
+        stroke,
+    );
     draw_corner(
         painter,
         icon.left_bottom(),
@@ -201,9 +213,13 @@ fn region_select_icon_button(ui: &mut Ui, selected: bool) -> egui::Response {
     response
 }
 
-fn draw_corner(painter: &egui::Painter, origin: Pos2, along_x: Vec2, along_y: Vec2, stroke: Stroke) {
+fn draw_corner(
+    painter: &egui::Painter,
+    origin: Pos2,
+    along_x: Vec2,
+    along_y: Vec2,
+    stroke: Stroke,
+) {
     painter.line_segment([origin, origin + along_x], stroke);
     painter.line_segment([origin, origin + along_y], stroke);
 }
-
-

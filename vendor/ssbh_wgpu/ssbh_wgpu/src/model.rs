@@ -1,20 +1,20 @@
 use crate::{
+    ModelFolder, QueueExt, ShaderDatabase, SharedRenderData,
     animation::{
-        animate_materials, animate_skel_looped, animate_skel_looped_with_edit, animate_visibility,
-        sample_frame, AnimatedBone, AnimationTransforms,
+        AnimatedBone, AnimationTransforms, animate_materials, animate_skel_looped,
+        animate_skel_looped_with_edit, animate_visibility, sample_frame,
     },
     bone_rendering::*,
     shape::IndexedMeshBuffers,
     swing::SwingPrc,
-    swing_rendering::{draw_swing_collisions, SwingRenderData},
+    swing_rendering::{SwingRenderData, draw_swing_collisions},
     vertex::CombinedMeshBuffers,
-    ModelFolder, QueueExt, ShaderDatabase, SharedRenderData,
 };
 use log::{debug, info};
 use mesh_creation::{
-    material_data, Material, MeshBufferAccess, RenderMeshSharedData, TransformBuffers,
+    Material, MeshBufferAccess, RenderMeshSharedData, TransformBuffers, material_data,
 };
-use pipeline::{insert_pipeline_pair, PipelineKey};
+use pipeline::{PipelineKey, insert_pipeline_pair};
 use ssbh_data::{
     matl_data::{MatlEntryData, SamplerData},
     meshex_data::EntryFlags,
@@ -58,6 +58,8 @@ pub struct RenderModel {
     // Skeleton
     bone_render_data: BoneRenderData,
     animation_transforms: Box<AnimationTransforms>,
+    /// Inverse rest-pose worlds. Cached so Blender pose uploads skip `from_skel` every frame.
+    rest_world_inv: Option<Box<[glam::Mat4; crate::animation::MAX_BONE_COUNT]>>,
     bone_names: Vec<String>,
 
     swing_render_data: SwingRenderData,
@@ -228,7 +230,10 @@ impl RenderModel {
         material: &ssbh_data::matl_data::MatlEntryData,
         shared_data: &SharedRenderData,
     ) {
-        if let Some(data) = self.material_data_by_label.get_mut(&material.material_label) {
+        if let Some(data) = self
+            .material_data_by_label
+            .get_mut(&material.material_label)
+        {
             data.update(queue, material, shared_data.database());
         }
     }
@@ -326,16 +331,14 @@ impl RenderModel {
         // This avoids updating per mesh object and allocating new buffers.
         let start = std::time::Instant::now();
 
-        // TODO: Restructure this to iterate the animations only once?
-        for anim in anims.clone() {
-            let frame = sample_frame(current_frame, anim.final_frame_index, should_loop);
-            // Assume final_frame_index is set to the length of the longest track.
-            animate_visibility(anim, frame, &mut self.meshes);
-
-            if let Some(matl) = matl {
-                self.update_material_uniforms(anim, frame, matl, shared_data, queue);
-            }
-        }
+        self.apply_visibility_and_materials(
+            queue,
+            anims.clone(),
+            matl,
+            shared_data,
+            current_frame,
+            should_loop,
+        );
 
         if let Some(skel) = skel {
             animate_skel_looped(
@@ -360,10 +363,14 @@ impl RenderModel {
 
     /// Like [Self::apply_anims], but `skel_edit` can remap sampled bone locals
     /// before world transforms are evaluated.
+    /// `visibility_anims` are applied after `anims` and only contribute visibility
+    /// and material tracks. Their bone transforms are ignored so a costume or
+    /// expression animation can layer on top of a motion.
     pub fn apply_anims_with_skel_edit<'a>(
         &mut self,
         queue: &wgpu::Queue,
         anims: impl Iterator<Item = &'a AnimData> + Clone,
+        visibility_anims: impl Iterator<Item = &'a AnimData>,
         skel: Option<&SkelData>,
         matl: Option<&MatlData>,
         hlpb: Option<&HlpbData>,
@@ -374,14 +381,14 @@ impl RenderModel {
     ) {
         let start = std::time::Instant::now();
 
-        for anim in anims.clone() {
-            let frame = sample_frame(current_frame, anim.final_frame_index, should_loop);
-            animate_visibility(anim, frame, &mut self.meshes);
-
-            if let Some(matl) = matl {
-                self.update_material_uniforms(anim, frame, matl, shared_data, queue);
-            }
-        }
+        self.apply_visibility_and_materials(
+            queue,
+            anims.clone().chain(visibility_anims),
+            matl,
+            shared_data,
+            current_frame,
+            should_loop,
+        );
 
         if let Some(skel) = skel {
             animate_skel_looped_with_edit(
@@ -437,10 +444,17 @@ impl RenderModel {
             return;
         };
 
-        let rest = AnimationTransforms::from_skel(skel);
+        if self.rest_world_inv.is_none() {
+            let rest = AnimationTransforms::from_skel(skel);
+            let mut inv = Box::new([glam::Mat4::IDENTITY; crate::animation::MAX_BONE_COUNT]);
+            for i in 0..skel.bones.len().min(crate::animation::MAX_BONE_COUNT) {
+                inv[i] = rest.world_transforms[i].inverse();
+            }
+            self.rest_world_inv = Some(inv);
+        }
+        let rest_inv = self.rest_world_inv.as_ref().unwrap();
         for i in 0..skel.bones.len().min(crate::animation::MAX_BONE_COUNT) {
-            let anim_transform =
-                self.animation_transforms.world_transforms[i] * rest.world_transforms[i].inverse();
+            let anim_transform = self.animation_transforms.world_transforms[i] * rest_inv[i];
             self.animation_transforms
                 .animated_world_transforms
                 .transforms[i] = anim_transform;
@@ -463,6 +477,11 @@ impl RenderModel {
             &self.bone_render_data.joint_world_transforms,
             &joint_transforms,
         );
+        self.swing_render_data.animate_collisions(
+            queue,
+            Some(skel),
+            &self.animation_transforms.world_transforms,
+        );
     }
 
     /// Creates the data for rendering the collisions in `swing_prc`.
@@ -483,23 +502,37 @@ impl RenderModel {
         );
     }
 
-    fn update_material_uniforms(
+    /// Visibility tracks overlay in iterator order. Material tracks overlay the
+    /// same way, so a later animation only replaces the parameters it animates.
+    fn apply_visibility_and_materials<'a>(
         &mut self,
-        anim: &AnimData,
-        frame: f32,
-        matl: &MatlData,
-        shared_data: &SharedRenderData,
         queue: &wgpu::Queue,
+        anims: impl Iterator<Item = &'a AnimData>,
+        matl: Option<&MatlData>,
+        shared_data: &SharedRenderData,
+        current_frame: f32,
+        should_loop: bool,
     ) {
-        // Get a list of changed materials.
-        // TODO: Avoid per frame allocations here?
-        let animated_materials = animate_materials(anim, frame, &matl.entries);
-        for material in animated_materials {
-            self.material_data_by_label
-                .entry(material.material_label.clone())
-                .and_modify(|material_data| {
-                    material_data.update(queue, &material, &shared_data.database);
-                });
+        let mut any = false;
+        let mut materials = matl.map(|matl| matl.entries.clone());
+        for anim in anims {
+            any = true;
+            let frame = sample_frame(current_frame, anim.final_frame_index, should_loop);
+            animate_visibility(anim, frame, &mut self.meshes);
+            if let Some(materials) = materials.as_mut() {
+                *materials = animate_materials(anim, frame, materials);
+            }
+        }
+        if any {
+            if let Some(materials) = materials {
+                for material in materials {
+                    self.material_data_by_label
+                        .entry(material.material_label.clone())
+                        .and_modify(|material_data| {
+                            material_data.update(queue, &material, &shared_data.database);
+                        });
+                }
+            }
         }
     }
 
@@ -698,10 +731,9 @@ impl RenderModel {
                 if let Some(info) = shader_database.get(&mesh.shader_label) {
                     if info.has_required_attributes(&mesh.attribute_names) {
                         // TODO: Don't assume the pipeline exists?
-                        let invert_winding = self.invert_winding
-                            || self.model_transform.determinant() < 0.0;
-                        let pipeline_key =
-                            mesh.pipeline_key.with_inverted_winding(invert_winding);
+                        let invert_winding =
+                            self.invert_winding || self.model_transform.determinant() < 0.0;
+                        let pipeline_key = mesh.pipeline_key.with_inverted_winding(invert_winding);
                         render_pass.set_pipeline(&self.pipelines[&pipeline_key]);
                     } else {
                         render_pass.set_pipeline(invalid_attributes_pipeline);
@@ -776,11 +808,9 @@ impl RenderModel {
     ) -> bool {
         // Assume the pipeline is already set.
         let mut active = false;
-        for mesh in self
-            .meshes
-            .iter()
-            .filter(|m| m.is_visible && m.meshex_flags.draw_model && (m.is_selected || self.is_selected))
-        {
+        for mesh in self.meshes.iter().filter(|m| {
+            m.is_visible && m.meshex_flags.draw_model && (m.is_selected || self.is_selected)
+        }) {
             // Use defaults to still render outlines for models with missing materials.
             self.draw_mesh(
                 render_pass,
@@ -899,7 +929,7 @@ pub fn dispatch_renormal<'a>(meshes: &'a [RenderMesh], compute_pass: &mut wgpu::
     // TODO: Is this check case sensitive?
     for mesh in meshes
         .iter()
-        .filter(|m| m.material_label.contains("RENORMAL"))
+        .filter(|m| m.is_visible && m.material_label.contains("RENORMAL"))
     {
         crate::shader::renormal::set_bind_groups(compute_pass, &mesh.renormal_bind_group);
 
@@ -916,7 +946,8 @@ pub fn dispatch_skinning<'a>(
     bind_group3: &'a crate::shader::skinning::bind_groups::BindGroup3,
 ) {
     // Assume the pipeline is already set.
-    for mesh in meshes {
+    // Hidden meshes (vis tracks / Outliner) still cost a full compute dispatch unless skipped.
+    for mesh in meshes.iter().filter(|m| m.is_visible) {
         crate::shader::skinning::set_bind_groups(
             compute_pass,
             &mesh.skinning_bind_group,

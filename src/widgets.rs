@@ -5,7 +5,12 @@ use egui::{
 use ssbh_data::skel_data::SkelData;
 use std::cell::Cell;
 
+mod color_picker;
 mod dragslider;
+pub use color_picker::{
+    color_edit_button_rgb, color_edit_button_srgb, color_edit_button_srgba_unmultiplied,
+    tick_screen_eyedropper,
+};
 pub use dragslider::DragSlider;
 
 thread_local! {

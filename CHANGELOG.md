@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## unreleased
+### Fixed
+* The color picker eyedropper can grab a pixel from other windows, not only from inside the editor.
+
+### Added
+* The Nutexb Viewer has an **Invert** button next to each lightness slider to invert that channel in the texture.
+* Color pickers accept a hex code such as `c95050` and have an eyedropper that samples pixels in the window or anywhere else on the screen.
+* The Animations tab has **Add visibility slot**. The slot layers visibility and material tracks on top of the motion slots, so a costume or expression animation can show and hide meshes without replacing Slot 0's movement.
 
 ## 0.11.18 - 2026-09-05
 ### Fixed

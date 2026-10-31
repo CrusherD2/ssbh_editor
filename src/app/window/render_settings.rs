@@ -100,13 +100,10 @@ fn edit_render_settings(
 
     ui.heading("Lighting");
     ui.checkbox(&mut settings.render_shadows, "Enable Shadows");
-    ui.checkbox(
-        &mut options.draw_lighting_vectors,
-        "Draw Lighting Vectors",
-    )
-    .on_hover_text(
-        "Show directional arrows for LightChr and LightStg lights from stage lighting.",
-    );
+    ui.checkbox(&mut options.draw_lighting_vectors, "Draw Lighting Vectors")
+        .on_hover_text(
+            "Show directional arrows for LightChr and LightStg lights from stage lighting.",
+        );
     ui.checkbox(draw_lighting_names, "Draw Lighting Names")
         .on_hover_text("Show LightChr / LightStg names next to the lighting vectors.");
     horizontal_separator_empty(ui);

@@ -1,5 +1,5 @@
 use super::reader::{BinaryReader, Endian};
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use log::info;
 use std::path::Path;
 
@@ -97,7 +97,8 @@ pub fn parse_omo(mut r: BinaryReader, name: String) -> Result<OmoAnimation> {
     }
 
     let nodes = read_nodes(&mut r, bone_count, node_offset, inter_offset)?;
-    let bone_tracks = evaluate_frames(&mut r, &nodes, frame_count as usize, frame_size, key_offset)?;
+    let bone_tracks =
+        evaluate_frames(&mut r, &nodes, frame_count as usize, frame_size, key_offset)?;
 
     Ok(OmoAnimation {
         name,

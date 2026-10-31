@@ -19,10 +19,7 @@ pub fn anim_list(app: &mut SsbhApp, ui: &mut Ui) {
             app.animation_state.should_update_animations = true;
         }
         if ui
-            .checkbox(
-                &mut app.animation_state.animate_swing_bones,
-                "Swing Bones",
-            )
+            .checkbox(&mut app.animation_state.animate_swing_bones, "Swing Bones")
             .on_hover_text("Uncheck to keep bones whose names start with S_ at their rest pose.")
             .changed()
         {
@@ -70,9 +67,22 @@ pub fn anim_list(app: &mut SsbhApp, ui: &mut Ui) {
                     // TODO: Disable the UI instead?
                     let model_animations = app.animation_state.animations.get_mut(model_index);
                     if let Some(model_animations) = model_animations {
-                        if ui.button("Add Slot").clicked() {
-                            model_animations.push(AnimationSlot::new());
-                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Add Slot").clicked() {
+                                model_animations.push(AnimationSlot::new());
+                            }
+                            if ui
+                                .button("Add visibility slot")
+                                .on_hover_text(
+                                    "Layer visibility and material tracks on top of the other slots.\n\
+                                     Mesh visibility and material parameters from the selected animation play over Slot 0.\n\
+                                     Bone movement stays on the motion slots.",
+                                )
+                                .clicked()
+                            {
+                                model_animations.push(AnimationSlot::visibility());
+                            }
+                        });
 
                         for (slot, anim_slot) in model_animations.iter_mut().enumerate().rev() {
                             app.animation_state.should_update_animations |= show_anim_slot(
@@ -138,9 +148,7 @@ fn show_thrown_link_ui(
         .filter(|(i, model)| *i != model_index && model.is_model_folder())
         .collect();
 
-    let link = thrown_link_state
-        .attacker_model
-        .get_mut(model_index);
+    let link = thrown_link_state.attacker_model.get_mut(model_index);
 
     let Some(link) = link else {
         return false;
@@ -236,13 +244,18 @@ fn show_anim_slot(
             ui.horizontal(|ui| {
                 // TODO: Disabling anims with visibility tracks has confusing behavior.
                 // Disabling a vis track currently only disables the effects on later frames.
-                if ui
-                    .add(EyeCheckBox::new(
-                        &mut anim_slot.is_enabled,
-                        format!("Slot {slot}"),
-                    ))
-                    .changed()
-                {
+                let slot_name = if anim_slot.visibility_only {
+                    "Visibility".to_owned()
+                } else {
+                    format!("Slot {slot}")
+                };
+                let mut eye = ui.add(EyeCheckBox::new(&mut anim_slot.is_enabled, slot_name));
+                if anim_slot.visibility_only {
+                    eye = eye.on_hover_text(
+                        "Applies visibility and material tracks on top of the other slots. Bone transforms stay on the motion slots.",
+                    );
+                }
+                if eye.changed() {
                     update_animations = true;
                 }
 
@@ -265,6 +278,11 @@ fn show_anim_slot(
             });
         })
         .body(|ui| {
+            if anim_slot.visibility_only {
+                ui.label(
+                    "Visibility and material tracks from this animation play on top of the other slots.",
+                );
+            }
             if let Some((_, Some(anim))) = anim_slot
                 .animation
                 .as_ref()

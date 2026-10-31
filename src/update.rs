@@ -55,7 +55,9 @@ impl UpdateDownload {
         let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
         match &*status {
             UpdateDownloadStatus::Downloading { tag: current } if current == &tag => return,
-            UpdateDownloadStatus::Completed { tag: current, path } if current == &tag && path.exists() => {
+            UpdateDownloadStatus::Completed { tag: current, path }
+                if current == &tag && path.exists() =>
+            {
                 return;
             }
             _ => {}
@@ -64,10 +66,7 @@ impl UpdateDownload {
         if let Some(path) = update_download_path(&tag)
             && path.is_file()
         {
-            *status = UpdateDownloadStatus::Completed {
-                tag,
-                path,
-            };
+            *status = UpdateDownloadStatus::Completed { tag, path };
             return;
         }
 
@@ -254,9 +253,7 @@ fn windows_exe_download_url(release: &Release) -> Option<String> {
 }
 
 fn release_asset_url(tag: &str, file_name: &str) -> String {
-    format!(
-        "https://github.com/CrusherD2/ssbh_editor/releases/download/{tag}/{file_name}"
-    )
+    format!("https://github.com/CrusherD2/ssbh_editor/releases/download/{tag}/{file_name}")
 }
 
 fn update_download_path(tag: &str) -> Option<PathBuf> {
@@ -409,8 +406,8 @@ pub fn install_downloaded_update(downloaded_path: &Path) -> Result<(), String> {
         ));
     }
 
-    let current_exe = std::env::current_exe()
-        .map_err(|e| format!("Couldn't find the current program: {e}"))?;
+    let current_exe =
+        std::env::current_exe().map_err(|e| format!("Couldn't find the current program: {e}"))?;
 
     #[cfg(windows)]
     {
@@ -425,7 +422,10 @@ pub fn install_downloaded_update(downloaded_path: &Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn install_downloaded_update_windows(current_exe: &Path, downloaded_path: &Path) -> Result<(), String> {
+fn install_downloaded_update_windows(
+    current_exe: &Path,
+    downloaded_path: &Path,
+) -> Result<(), String> {
     let parent = current_exe
         .parent()
         .ok_or_else(|| "Couldn't determine where the current program is installed.".to_owned())?;

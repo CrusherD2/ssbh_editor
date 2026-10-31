@@ -1,12 +1,12 @@
+use crate::AnimationState;
 use crate::app::SsbhApp;
 use crate::mod_config::{
-    effective_file_names, find_mod_root, load_mod_config, load_model_folder_with_config,
-    SlotFileResolver,
+    SlotFileResolver, effective_file_names, find_mod_root, load_mod_config,
+    load_model_folder_with_config,
 };
 use crate::model_folder::{AltInfo, FileChanged, ModelFolderState};
-use crate::AnimationState;
 use egui::{RichText, ScrollArea, Ui};
-use ssbh_wgpu::{swing::SwingPrc, ModelFolder};
+use ssbh_wgpu::{ModelFolder, swing::SwingPrc};
 use std::path::{Path, PathBuf};
 
 fn alt_folder_display_name(folder_path: &Path) -> String {
@@ -188,7 +188,10 @@ fn find_alts(base_folder_path: &Path, base_alt_name: &str) -> Vec<AltInfo> {
                 continue;
             }
 
-            let Some(alt_name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string)
+            let Some(alt_name) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
             else {
                 continue;
             };

@@ -15,8 +15,7 @@ pub fn render_settings_with_lightness(
     general_lightness: i32,
 ) -> RenderSettings {
     let mut settings = settings.clone();
-    settings.channel_lightness =
-        combine_lightness(general_lightness, settings.channel_lightness);
+    settings.channel_lightness = combine_lightness(general_lightness, settings.channel_lightness);
     settings
 }
 
@@ -156,9 +155,10 @@ pub fn nutexb_viewer(
 
             ui.horizontal(|ui| {
                 ui.label("All");
-                ui.add(
-                    Slider::new(&mut state.general_lightness, -100..=100).text("Lightness"),
-                );
+                ui.add(Slider::new(&mut state.general_lightness, -100..=100).text("Lightness"));
+                if invert_button(ui).clicked() {
+                    changed |= invert_nutexb_channels(nutexb, [true; 4]);
+                }
             });
 
             ui.horizontal(|ui| {
@@ -166,24 +166,36 @@ pub fn nutexb_viewer(
                 ui.add(
                     Slider::new(&mut settings.channel_lightness[0], -100..=100).text("Lightness"),
                 );
+                if invert_button(ui).clicked() {
+                    changed |= invert_nutexb_channels(nutexb, [true, false, false, false]);
+                }
             });
             ui.horizontal(|ui| {
                 ui.label("G");
                 ui.add(
                     Slider::new(&mut settings.channel_lightness[1], -100..=100).text("Lightness"),
                 );
+                if invert_button(ui).clicked() {
+                    changed |= invert_nutexb_channels(nutexb, [false, true, false, false]);
+                }
             });
             ui.horizontal(|ui| {
                 ui.label("B");
                 ui.add(
                     Slider::new(&mut settings.channel_lightness[2], -100..=100).text("Lightness"),
                 );
+                if invert_button(ui).clicked() {
+                    changed |= invert_nutexb_channels(nutexb, [false, false, true, false]);
+                }
             });
             ui.horizontal(|ui| {
                 ui.label("A");
                 ui.add(
                     Slider::new(&mut settings.channel_lightness[3], -100..=100).text("Lightness"),
                 );
+                if invert_button(ui).clicked() {
+                    changed |= invert_nutexb_channels(nutexb, [false, false, false, true]);
+                }
             });
 
             // TODO: Show a pixel grid in screen space?
@@ -277,6 +289,31 @@ pub fn apply_channel_lightness(
         rgba.encode(image_format, Quality::Fast, Mipmaps::FromSurface)?
     };
 
+    encode_nutexb(nutexb, encoded)
+}
+
+pub fn apply_channel_invert(
+    nutexb: &NutexbFile,
+    channels: [bool; 4],
+) -> anyhow::Result<NutexbFile> {
+    let image_format = to_image_dds_format(nutexb.footer.image_format).ok_or_else(|| {
+        anyhow::anyhow!("unsupported nutexb format {:?}", nutexb.footer.image_format)
+    })?;
+
+    let encoded = if is_float_format(nutexb.footer.image_format) {
+        let mut rgba = decode_rgba_f32(nutexb)?;
+        apply_invert_f32(&mut rgba.data, channels);
+        rgba.encode(image_format, Quality::Fast, Mipmaps::FromSurface)?
+    } else {
+        let mut rgba = decode_rgba_u8(nutexb)?;
+        apply_invert_u8(&mut rgba.data, channels);
+        rgba.encode(image_format, Quality::Fast, Mipmaps::FromSurface)?
+    };
+
+    encode_nutexb(nutexb, encoded)
+}
+
+fn encode_nutexb(nutexb: &NutexbFile, encoded: Surface<Vec<u8>>) -> anyhow::Result<NutexbFile> {
     let name = nutexb.footer.string.to_string();
     NutexbFile::from_surface(
         nutexb::Surface {
@@ -291,6 +328,24 @@ pub fn apply_channel_lightness(
         name,
     )
     .map_err(|e| anyhow::anyhow!("failed to swizzle nutexb: {e}"))
+}
+
+fn invert_button(ui: &mut egui::Ui) -> egui::Response {
+    ui.button("Invert")
+        .on_hover_text("Invert this channel in the texture. Save to write the change to disk.")
+}
+
+fn invert_nutexb_channels(nutexb: &mut NutexbFile, channels: [bool; 4]) -> bool {
+    match apply_channel_invert(nutexb, channels) {
+        Ok(edited) => {
+            *nutexb = edited;
+            true
+        }
+        Err(e) => {
+            log::error!("Failed to invert nutexb channels: {e}");
+            false
+        }
+    }
 }
 
 /// Adjusted base-mip RGBA8 for live model preview, using the same lightness math as Save.
@@ -338,9 +393,7 @@ pub fn lightness_preview_rgba8(
     Ok((layer0_mip0, width, height, format))
 }
 
-fn decode_rgba_u8(
-    nutexb: &NutexbFile,
-) -> anyhow::Result<image_dds::SurfaceRgba8<Vec<u8>>> {
+fn decode_rgba_u8(nutexb: &NutexbFile) -> anyhow::Result<image_dds::SurfaceRgba8<Vec<u8>>> {
     let image_format = to_image_dds_format(nutexb.footer.image_format).ok_or_else(|| {
         anyhow::anyhow!("unsupported nutexb format {:?}", nutexb.footer.image_format)
     })?;
@@ -359,9 +412,7 @@ fn decode_rgba_u8(
     Ok(surface.decode_rgba8()?)
 }
 
-fn decode_rgba_f32(
-    nutexb: &NutexbFile,
-) -> anyhow::Result<image_dds::SurfaceRgba32Float<Vec<f32>>> {
+fn decode_rgba_f32(nutexb: &NutexbFile) -> anyhow::Result<image_dds::SurfaceRgba32Float<Vec<f32>>> {
     let image_format = to_image_dds_format(nutexb.footer.image_format).ok_or_else(|| {
         anyhow::anyhow!("unsupported nutexb format {:?}", nutexb.footer.image_format)
     })?;
@@ -395,6 +446,26 @@ fn apply_lightness_f32(data: &mut [f32], channel_lightness: [i32; 4]) {
     for pixel in data.chunks_exact_mut(4) {
         for (channel, offset) in pixel.iter_mut().zip(offsets.iter()) {
             *channel = (*channel + offset).clamp(0.0, 1.0);
+        }
+    }
+}
+
+fn apply_invert_u8(data: &mut [u8], channels: [bool; 4]) {
+    for pixel in data.chunks_exact_mut(4) {
+        for (i, channel) in pixel.iter_mut().enumerate() {
+            if channels[i] {
+                *channel = 255 - *channel;
+            }
+        }
+    }
+}
+
+fn apply_invert_f32(data: &mut [f32], channels: [bool; 4]) {
+    for pixel in data.chunks_exact_mut(4) {
+        for (i, channel) in pixel.iter_mut().enumerate() {
+            if channels[i] {
+                *channel = (1.0 - *channel).clamp(0.0, 1.0);
+            }
         }
     }
 }
@@ -490,7 +561,30 @@ mod tests {
     #[test]
     fn combine_lightness_adds_general_to_each_channel() {
         assert_eq!(combine_lightness(10, [0, 5, -5, 0]), [10, 15, 5, 10]);
-        assert_eq!(combine_lightness(100, [50, 50, 50, 50]), [100, 100, 100, 100]);
-        assert_eq!(combine_lightness(-100, [-50, 0, 0, 0]), [-100, -100, -100, -100]);
+        assert_eq!(
+            combine_lightness(100, [50, 50, 50, 50]),
+            [100, 100, 100, 100]
+        );
+        assert_eq!(
+            combine_lightness(-100, [-50, 0, 0, 0]),
+            [-100, -100, -100, -100]
+        );
+    }
+
+    #[test]
+    fn invert_u8_flips_selected_channels() {
+        let mut data = [10u8, 20, 30, 40, 50, 60, 70, 80];
+        apply_invert_u8(&mut data, [true, false, true, false]);
+        assert_eq!(data, [245, 20, 225, 40, 205, 60, 185, 80]);
+    }
+
+    #[test]
+    fn invert_f32_flips_selected_channels() {
+        let mut data = [0.25f32, 0.4, 0.75, 1.0];
+        apply_invert_f32(&mut data, [false, true, false, true]);
+        assert!((data[0] - 0.25).abs() < f32::EPSILON);
+        assert!((data[1] - 0.6).abs() < f32::EPSILON);
+        assert!((data[2] - 0.75).abs() < f32::EPSILON);
+        assert!((data[3] - 0.0).abs() < f32::EPSILON);
     }
 }

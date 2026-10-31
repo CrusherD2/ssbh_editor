@@ -71,12 +71,22 @@ pub fn load_mod_config(mod_root: &Path) -> Option<ModConfig> {
         share_to_vanilla: config
             .share_to_vanilla
             .into_iter()
-            .map(|(k, v)| (normalize_game_path(&k), v.into_iter().map(|p| normalize_game_path(&p)).collect()))
+            .map(|(k, v)| {
+                (
+                    normalize_game_path(&k),
+                    v.into_iter().map(|p| normalize_game_path(&p)).collect(),
+                )
+            })
             .collect(),
         share_to_added: config
             .share_to_added
             .into_iter()
-            .map(|(k, v)| (normalize_game_path(&k), v.into_iter().map(|p| normalize_game_path(&p)).collect()))
+            .map(|(k, v)| {
+                (
+                    normalize_game_path(&k),
+                    v.into_iter().map(|p| normalize_game_path(&p)).collect(),
+                )
+            })
             .collect(),
         new_dir_infos_base: config
             .new_dir_infos_base
@@ -291,7 +301,12 @@ mod tests {
         fs::create_dir_all(&temp).unwrap();
 
         let mod_root = temp.join("MyMod");
-        let slot = mod_root.join("fighter").join("mario").join("model").join("body").join("c02");
+        let slot = mod_root
+            .join("fighter")
+            .join("mario")
+            .join("model")
+            .join("body")
+            .join("c02");
         fs::create_dir_all(&slot).unwrap();
 
         assert_eq!(

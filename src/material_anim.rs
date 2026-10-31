@@ -1,8 +1,8 @@
 use crate::{AnimationIndex, AnimationSlot, ModelFolderState};
 use ssbh_data::{
+    Vector4,
     anim_data::{GroupData, GroupType, NodeData, TrackData, TrackValues, UvTransform},
     matl_data::ParamId,
-    Vector4,
 };
 use ssbh_wgpu::animation::sample_frame;
 use std::{collections::HashMap, path::Path};
@@ -101,7 +101,7 @@ pub fn collect_overlay(
 ) -> MaterialAnimOverlay {
     let mut overlay = MaterialAnimOverlay::default();
 
-    for slot in model_slots.iter().filter(|slot| slot.is_enabled) {
+    for slot in slots_in_apply_order(model_slots) {
         let Some(anim_index) = slot.animation else {
             continue;
         };
@@ -142,7 +142,7 @@ pub fn last_enabled_anim(
     models: &[ModelFolderState],
 ) -> Option<MaterialAnimTarget> {
     let mut target = None;
-    for slot in model_slots.iter().filter(|slot| slot.is_enabled) {
+    for slot in slots_in_apply_order(model_slots) {
         let Some(anim_index) = slot.animation else {
             continue;
         };
@@ -155,6 +155,18 @@ pub fn last_enabled_anim(
         });
     }
     target
+}
+
+/// Motion slots first, then visibility slots, matching how the viewport layers them.
+fn slots_in_apply_order(model_slots: &[AnimationSlot]) -> impl Iterator<Item = &AnimationSlot> {
+    model_slots
+        .iter()
+        .filter(|slot| slot.is_enabled && !slot.visibility_only)
+        .chain(
+            model_slots
+                .iter()
+                .filter(|slot| slot.is_enabled && slot.visibility_only),
+        )
 }
 
 pub fn apply_edit(
@@ -261,7 +273,9 @@ fn ensure_material_track(
 }
 
 fn track_frame_count(final_frame_index: f32) -> usize {
-    (final_frame_index.floor() as usize).saturating_add(1).max(1)
+    (final_frame_index.floor() as usize)
+        .saturating_add(1)
+        .max(1)
 }
 
 pub fn save_animation(models: &[ModelFolderState], anim_index: AnimationIndex) -> bool {

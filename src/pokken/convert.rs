@@ -8,6 +8,7 @@ use glam::{Mat4, Vec3};
 use log::{info, warn};
 use nutexb::NutexbFile;
 use ssbh_data::{
+    Vector3, Vector4,
     anim_data::{
         AnimData, GroupData, GroupType, NodeData, TrackData, TrackValues, Transform, TransformFlags,
     },
@@ -19,7 +20,6 @@ use ssbh_data::{
     mesh_data::{AttributeData, BoneInfluence, MeshData, MeshObjectData, VectorData, VertexWeight},
     modl_data::{ModlData, ModlEntryData},
     skel_data::{BillboardType, BoneData, SkelData},
-    Vector3, Vector4,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -50,16 +50,18 @@ pub fn convert_folder(folder: &Path) -> Result<ConvertedPokken> {
         .cloned()
         .collect();
 
-    let skeleton = vbn_path.as_ref().and_then(|path| match vbn::parse_vbn_file(path) {
-        Ok(skel) => {
-            info!("Loaded Pokken skeleton from {}", path.display());
-            Some(skel)
-        }
-        Err(e) => {
-            warn!("Failed to parse VBN {}: {e}", path.display());
-            None
-        }
-    });
+    let skeleton = vbn_path
+        .as_ref()
+        .and_then(|path| match vbn::parse_vbn_file(path) {
+            Ok(skel) => {
+                info!("Loaded Pokken skeleton from {}", path.display());
+                Some(skel)
+            }
+            Err(e) => {
+                warn!("Failed to parse VBN {}: {e}", path.display());
+                None
+            }
+        });
 
     let mut converted = ConvertedPokken {
         mesh: None,
@@ -125,9 +127,10 @@ pub fn convert_folder(folder: &Path) -> Result<ConvertedPokken> {
     for path in &omo_paths {
         match omo::parse_omo_file(path) {
             Ok(animation) => {
-                converted
-                    .anims
-                    .push((file_name(path), anim_from_omo(&animation, skeleton.as_ref())));
+                converted.anims.push((
+                    file_name(path),
+                    anim_from_omo(&animation, skeleton.as_ref()),
+                ));
             }
             Err(e) => warn!("Failed to parse OMO {}: {e}", path.display()),
         }
@@ -402,10 +405,13 @@ fn bone_influences(vertices: &[NudVertex], skeleton: Option<&VbnSkeleton>) -> Ve
                 missing += 1;
                 continue;
             };
-            weights.entry(name.to_owned()).or_default().push(VertexWeight {
-                vertex_index: vertex_index as u32,
-                vertex_weight: *weight,
-            });
+            weights
+                .entry(name.to_owned())
+                .or_default()
+                .push(VertexWeight {
+                    vertex_index: vertex_index as u32,
+                    vertex_weight: *weight,
+                });
         }
     }
     if missing > 0 {
@@ -487,9 +493,10 @@ fn matl_from_polygon(polygon: &NudPolygon, label: &str) -> MatlEntryData {
         .iter()
         .all(|b| b.param_id != ParamId::BlendState0)
     {
-        entry
-            .blend_states
-            .push(BlendStateParam::new(ParamId::BlendState0, Default::default()));
+        entry.blend_states.push(BlendStateParam::new(
+            ParamId::BlendState0,
+            Default::default(),
+        ));
     }
     if entry
         .floats
@@ -553,7 +560,10 @@ fn anim_from_omo(animation: &omo::OmoAnimation, skeleton: Option<&VbnSkeleton>) 
         .filter_map(|track| {
             let name = skeleton.and_then(|skel| skel.name_for_hash(track.bone_hash))?;
             matched += 1;
-            let rest_transform = rest.get(&track.bone_hash).copied().unwrap_or(Transform::IDENTITY);
+            let rest_transform = rest
+                .get(&track.bone_hash)
+                .copied()
+                .unwrap_or(Transform::IDENTITY);
             let has_translation = track.frames.iter().any(|f| f.location.is_some());
             let has_rotation = track.frames.iter().any(|f| f.rotation.is_some());
             let has_scale = track.frames.iter().any(|f| f.scale.is_some());
@@ -564,13 +574,11 @@ fn anim_from_omo(animation: &omo::OmoAnimation, skeleton: Option<&VbnSkeleton>) 
             let values: Vec<Transform> = (0..frame_count)
                 .map(|frame| {
                     let sample = track.frames.get(frame);
-                    let translation = sample
-                        .and_then(|s| s.location)
-                        .unwrap_or([
-                            rest_transform.translation.x,
-                            rest_transform.translation.y,
-                            rest_transform.translation.z,
-                        ]);
+                    let translation = sample.and_then(|s| s.location).unwrap_or([
+                        rest_transform.translation.x,
+                        rest_transform.translation.y,
+                        rest_transform.translation.z,
+                    ]);
                     let rotation = sample
                         .and_then(|s| s.rotation)
                         .map(stabilize_quat)

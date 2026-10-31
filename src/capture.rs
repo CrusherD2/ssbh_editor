@@ -2,8 +2,8 @@ use crate::{
     RenderState,
     app::SsbhApp,
     clipboard::{
-        copy_gif_to_clipboard, copy_image_file_to_clipboard, copy_image_to_clipboard,
-        CLIPBOARD_CAPTURE_HEIGHT, CLIPBOARD_CAPTURE_WIDTH,
+        CLIPBOARD_CAPTURE_HEIGHT, CLIPBOARD_CAPTURE_WIDTH, copy_gif_to_clipboard,
+        copy_image_file_to_clipboard, copy_image_to_clipboard,
     },
 };
 use std::{fs::File, io::BufWriter, path::PathBuf};
@@ -250,8 +250,14 @@ pub fn save_region_screenshot_to_clipboard(
     let w = ((nx1 - nx0) * capture_width as f32).ceil() as u32;
     let h = ((ny1 - ny0) * capture_height as f32).ceil() as u32;
 
-    let cropped = crop_rgba_image(&image, x, y, w.max(MIN_REGION_PIXELS), h.max(MIN_REGION_PIXELS))
-        .ok_or_else(|| "Selected region was too small to capture.".to_owned())?;
+    let cropped = crop_rgba_image(
+        &image,
+        x,
+        y,
+        w.max(MIN_REGION_PIXELS),
+        h.max(MIN_REGION_PIXELS),
+    )
+    .ok_or_else(|| "Selected region was too small to capture.".to_owned())?;
 
     copy_image_to_clipboard(&cropped)?;
     info!(

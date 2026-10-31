@@ -1,5 +1,5 @@
 use super::reader::{BinaryReader, Endian};
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use image_dds::{ImageFormat, Surface};
 use nutexb::{NutexbFile, NutexbFormat};
 use std::path::Path;
@@ -96,7 +96,8 @@ fn read_ntp3(r: &mut BinaryReader, version: u16) -> Result<Vec<NutTexture>> {
         let height = u32::from(r.read_u16()?);
         r.skip(4);
         let caps2 = r.read_u32()?;
-        let is_cubemap = caps2 & DDS_CUBEMAP != 0 && caps2 & DDS_CUBEMAP_ALLFACES == DDS_CUBEMAP_ALLFACES;
+        let is_cubemap =
+            caps2 & DDS_CUBEMAP != 0 && caps2 & DDS_CUBEMAP_ALLFACES == DDS_CUBEMAP_ALLFACES;
         let surface_count = if is_cubemap { 6 } else { 1 };
 
         let data_offset = if version < 0x0200 {
@@ -136,9 +137,7 @@ fn read_ntp3(r: &mut BinaryReader, version: u16) -> Result<Vec<NutTexture>> {
             let mip_width = (width >> mip_level).max(1);
             let mip_height = (height >> mip_level).max(1);
             if size == 0 || current + size > r.len() {
-                log::warn!(
-                    "Texture 0x{hash_id:08X} mip {mip_level} is missing or truncated"
-                );
+                log::warn!("Texture 0x{hash_id:08X} mip {mip_level} is missing or truncated");
                 break;
             }
             let data = r.as_slice()[current..current + size].to_vec();

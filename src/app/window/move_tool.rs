@@ -1,7 +1,5 @@
 use crate::{model_folder::ModelFolderState, path::folder_display_name};
-use egui::{
-    Color32, CursorIcon, FontId, Frame, Id, Order, Pos2, Rect, Shadow, Stroke, Ui, Vec2,
-};
+use egui::{Color32, CursorIcon, FontId, Frame, Id, Order, Pos2, Rect, Shadow, Stroke, Ui, Vec2};
 use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
 use ssbh_wgpu::RenderModel;
 
@@ -255,14 +253,7 @@ pub fn handle_move_tool_input(
             lock.allow_primary_drag = false;
         } else if in_viewport && !over_chrome {
             state.hovered_handle = hit_test_gizmo(
-                pointer,
-                origin,
-                gizmo_len,
-                rotation,
-                state.tool,
-                mvp,
-                viewport,
-                camera_pos,
+                pointer, origin, gizmo_len, rotation, state.tool, mvp, viewport, camera_pos,
             );
             if state.hovered_handle.is_some() {
                 lock.allow_primary_drag = false;
@@ -272,15 +263,7 @@ pub fn handle_move_tool_input(
                     && let Some(pos) = pointer
                 {
                     state.drag = start_gizmo_drag(
-                        handle,
-                        state.tool,
-                        model,
-                        pos,
-                        origin,
-                        gizmo_len,
-                        rotation,
-                        mvp,
-                        viewport,
+                        handle, state.tool, model, pos, origin, gizmo_len, rotation, mvp, viewport,
                         camera_pos,
                     );
                     lock.allow_camera = false;
@@ -302,7 +285,10 @@ pub fn handle_move_tool_input(
 
     if state.is_selecting() {
         state.hovered_model = None;
-        if in_viewport && !over_chrome && let Some(pos) = pointer {
+        if in_viewport
+            && !over_chrome
+            && let Some(pos) = pointer
+        {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
             state.hovered_model = pick_model(pos, mvp, viewport, camera_pos, models, render_models);
             if ui.input(|i| i.pointer.primary_clicked())
@@ -349,11 +335,8 @@ pub fn draw_move_tool_overlay(
                 {
                     let painter = ui.painter();
                     let name = folder_display_name(model);
-                    let galley = painter.layout_no_wrap(
-                        name,
-                        FontId::proportional(13.0),
-                        Color32::WHITE,
-                    );
+                    let galley =
+                        painter.layout_no_wrap(name, FontId::proportional(13.0), Color32::WHITE);
                     let rect = Rect::from_min_size(
                         pointer + Vec2::new(16.0, 18.0),
                         galley.size() + Vec2::splat(10.0),
@@ -368,12 +351,9 @@ pub fn draw_move_tool_overlay(
             if let Some(index) = state.selected_model
                 && let Some(model) = models.get(index)
             {
-                let gizmo_len = state
-                    .drag
-                    .map(|drag| drag.gizmo_len)
-                    .unwrap_or_else(|| {
-                        gizmo_world_length(model.model_translation, camera_pos, mvp, viewport)
-                    });
+                let gizmo_len = state.drag.map(|drag| drag.gizmo_len).unwrap_or_else(|| {
+                    gizmo_world_length(model.model_translation, camera_pos, mvp, viewport)
+                });
                 draw_gizmo(
                     ui,
                     model.model_translation,
@@ -427,23 +407,25 @@ fn draw_select_model_button(ui: &mut Ui, viewport: Rect, state: &mut MoveToolSta
         .fixed_pos(viewport.min)
         .order(Order::Middle)
         .show(ui.ctx(), |ui| {
-            docked_frame().inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
-                let selected = state.is_selecting();
-                if ui
-                    .add(egui::Button::new("Select Model").selected(selected))
-                    .on_hover_text(
-                        "Click a model in the viewport to move, rotate, or scale it. \
+            docked_frame()
+                .inner_margin(egui::Margin::symmetric(6, 4))
+                .show(ui, |ui| {
+                    let selected = state.is_selecting();
+                    if ui
+                        .add(egui::Button::new("Select Model").selected(selected))
+                        .on_hover_text(
+                            "Click a model in the viewport to move, rotate, or scale it. \
                          This only affects rendering.",
-                    )
-                    .clicked()
-                {
-                    if selected {
-                        state.exit_edit();
-                    } else {
-                        state.begin_selecting();
+                        )
+                        .clicked()
+                    {
+                        if selected {
+                            state.exit_edit();
+                        } else {
+                            state.begin_selecting();
+                        }
                     }
-                }
-            });
+                });
         });
 }
 
@@ -464,34 +446,37 @@ fn draw_edit_toolbar(
         .order(Order::Middle)
         .show(ui.ctx(), |ui| {
             docked_frame().show(ui, |ui| {
-                    ui.set_width(TOOLBAR_WIDTH - 12.0);
-                    ui.spacing_mut().item_spacing.y = 6.0;
+                ui.set_width(TOOLBAR_WIDTH - 12.0);
+                ui.spacing_mut().item_spacing.y = 6.0;
 
-                    if ui
-                        .add_sized([ui.available_width(), 28.0], egui::Button::new("Exit edit mode"))
-                        .clicked()
-                    {
-                        state.exit_edit();
-                    }
+                if ui
+                    .add_sized(
+                        [ui.available_width(), 28.0],
+                        egui::Button::new("Exit edit mode"),
+                    )
+                    .clicked()
+                {
+                    state.exit_edit();
+                }
 
-                    ui.separator();
-                    if !name.is_empty() {
-                        ui.label(egui::RichText::new(name).small().color(Color32::LIGHT_GRAY));
-                    }
+                ui.separator();
+                if !name.is_empty() {
+                    ui.label(egui::RichText::new(name).small().color(Color32::LIGHT_GRAY));
+                }
 
-                    toolbar_tool_button(ui, state, TransformTool::Move, "Move", "G");
-                    toolbar_tool_button(ui, state, TransformTool::Rotate, "Rotate", "R");
-                    toolbar_tool_button(ui, state, TransformTool::Scale, "Scale", "S");
+                toolbar_tool_button(ui, state, TransformTool::Move, "Move", "G");
+                toolbar_tool_button(ui, state, TransformTool::Rotate, "Rotate", "R");
+                toolbar_tool_button(ui, state, TransformTool::Scale, "Scale", "S");
 
-                    ui.separator();
-                    if ui
-                        .add_sized([ui.available_width(), 24.0], egui::Button::new("Reset"))
-                        .on_hover_text("Reset this model's viewport transform.")
-                        .clicked()
-                    {
-                        state.pending_reset = true;
-                    }
-                });
+                ui.separator();
+                if ui
+                    .add_sized([ui.available_width(), 24.0], egui::Button::new("Reset"))
+                    .on_hover_text("Reset this model's viewport transform.")
+                    .clicked()
+                {
+                    state.pending_reset = true;
+                }
+            });
         });
 }
 
@@ -518,7 +503,8 @@ fn toolbar_tool_button(
 fn draw_hint(ui: &mut Ui, viewport: Rect, text: &str) {
     let painter = ui.painter();
     let pos = Pos2::new(viewport.center().x, viewport.min.y + 44.0);
-    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(14.0), Color32::WHITE);
+    let galley =
+        painter.layout_no_wrap(text.to_owned(), FontId::proportional(14.0), Color32::WHITE);
     let rect = Rect::from_center_size(
         pos + Vec2::new(0.0, galley.size().y * 0.5),
         galley.size() + Vec2::splat(16.0),
@@ -621,20 +607,10 @@ fn model_screen_pick_score(
         );
     }
 
-    if best.is_finite() {
-        Some(best)
-    } else {
-        None
-    }
+    if best.is_finite() { Some(best) } else { None }
 }
 
-fn consider_projected(
-    best: &mut f32,
-    point: Vec3,
-    pointer: Pos2,
-    mvp: Mat4,
-    viewport: Rect,
-) {
+fn consider_projected(best: &mut f32, point: Vec3, pointer: Pos2, mvp: Mat4, viewport: Rect) {
     if let Some(screen) = project_world(point, mvp, viewport) {
         *best = best.min(screen.distance(pointer));
     }
@@ -734,12 +710,16 @@ fn hit_test_gizmo(
 
     match tool {
         TransformTool::Move => hit_test_move(pos, origin, origin_screen, gizmo_len, mvp, viewport),
-        TransformTool::Rotate => {
-            hit_test_rotate(pos, origin, gizmo_len, mvp, viewport, camera_pos)
-        }
-        TransformTool::Scale => {
-            hit_test_scale(pos, origin, origin_screen, gizmo_len, rotation, mvp, viewport)
-        }
+        TransformTool::Rotate => hit_test_rotate(pos, origin, gizmo_len, mvp, viewport, camera_pos),
+        TransformTool::Scale => hit_test_scale(
+            pos,
+            origin,
+            origin_screen,
+            gizmo_len,
+            rotation,
+            mvp,
+            viewport,
+        ),
     }
 }
 
@@ -794,7 +774,9 @@ fn hit_test_scale(
     for axis in [Axis::X, Axis::Y, Axis::Z] {
         let dir = rotation * axis.vector();
         if let Some(end) = project_world(origin + dir * gizmo_len, mvp, viewport) {
-            let d = end.distance(pos).min(distance_to_segment(pos, origin_screen, end));
+            let d = end
+                .distance(pos)
+                .min(distance_to_segment(pos, origin_screen, end));
             if d <= HANDLE_PIXELS {
                 consider(&mut best, GizmoHandle::Axis(axis), d);
             }
@@ -813,7 +795,15 @@ fn hit_test_rotate(
 ) -> Option<GizmoHandle> {
     let mut best: Option<(GizmoHandle, f32)> = None;
     for axis in [Axis::X, Axis::Y, Axis::Z] {
-        let d = ring_screen_distance(pos, origin, axis.vector(), gizmo_len, mvp, viewport, camera_pos);
+        let d = ring_screen_distance(
+            pos,
+            origin,
+            axis.vector(),
+            gizmo_len,
+            mvp,
+            viewport,
+            camera_pos,
+        );
         if d <= RING_PIXELS {
             consider(&mut best, GizmoHandle::Ring(axis), d);
         }
@@ -923,8 +913,10 @@ fn start_gizmo_drag(
     viewport: Rect,
     camera_pos: Vec3,
 ) -> Option<GizmoDrag> {
-    let start_hit = drag_hit(handle, tool, pointer, origin, rotation, mvp, viewport, camera_pos)
-        .unwrap_or(origin);
+    let start_hit = drag_hit(
+        handle, tool, pointer, origin, rotation, mvp, viewport, camera_pos,
+    )
+    .unwrap_or(origin);
     let start_angle = match handle {
         GizmoHandle::Ring(_) => project_world(origin, mvp, viewport)
             .map(|origin_screen| screen_angle(pointer, origin_screen))
@@ -1097,7 +1089,15 @@ fn draw_gizmo(
     match tool {
         TransformTool::Move => {
             draw_plane_handles(painter, origin, gizmo_len, hovered, mvp, viewport);
-            draw_move_axes(painter, origin, origin_screen, gizmo_len, hovered, mvp, viewport);
+            draw_move_axes(
+                painter,
+                origin,
+                origin_screen,
+                gizmo_len,
+                hovered,
+                mvp,
+                viewport,
+            );
             draw_center(painter, origin_screen, hovered == Some(GizmoHandle::Center));
         }
         TransformTool::Rotate => {
@@ -1154,10 +1154,7 @@ fn draw_move_axes(
         } else {
             axis.color()
         };
-        painter.line_segment(
-            [origin_screen, end],
-            Stroke::new(2.5, color),
-        );
+        painter.line_segment([origin_screen, end], Stroke::new(2.5, color));
         draw_arrow_head(painter, origin_screen, end, color);
     }
 }
@@ -1259,7 +1256,10 @@ fn draw_ring(
             if let Some(last) = points.last().copied() {
                 painter.line_segment(
                     [last, screen],
-                    Stroke::new(2.2, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)),
+                    Stroke::new(
+                        2.2,
+                        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha),
+                    ),
                 );
             }
             points.push(screen);

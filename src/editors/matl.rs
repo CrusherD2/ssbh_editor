@@ -52,8 +52,7 @@ Values closer to 1.0 may negatively impact in game performance.";
 
 /// Blender-style driven-property color for values written by a material animation.
 const ANIMATED_PARAM_COLOR: Color32 = Color32::from_rgb(185, 163, 53);
-const ANIMATED_PARAM_HINT: &str =
-    "This parameter is driven by a loaded animation. Edits are written to the animation at the current frame, not model.numatb.";
+const ANIMATED_PARAM_HINT: &str = "This parameter is driven by a loaded animation. Edits are written to the animation at the current frame, not model.numatb.";
 
 pub struct MatlEditorOutput {
     pub response: EditorResponse,
@@ -2037,7 +2036,7 @@ fn affected_by_label(ui: &mut Ui, anim_name: &str) {
 fn edit_vector4_rgba(ui: &mut Ui, data: &mut Vector4) -> bool {
     // TODO: Edit alpha for params with alpha?
     let mut color = [data.x, data.y, data.z];
-    if ui.color_edit_button_rgb(&mut color).changed() {
+    if color_edit_button_rgb(ui, &mut color).changed() {
         data.x = color[0];
         data.y = color[1];
         data.z = color[2];
@@ -2055,10 +2054,7 @@ fn edit_color4f_rgba(ui: &mut Ui, data: &mut Color4f) -> bool {
         (255.0 * data.b) as u8,
         (255.0 * data.a) as u8,
     ];
-    if ui
-        .color_edit_button_srgba_unmultiplied(&mut color)
-        .changed()
-    {
+    if color_edit_button_srgba_unmultiplied(ui, &mut color).changed() {
         data.r = (color[0] as f32) / 255.0;
         data.g = (color[1] as f32) / 255.0;
         data.b = (color[2] as f32) / 255.0;

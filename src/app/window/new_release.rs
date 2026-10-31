@@ -3,9 +3,7 @@ use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
 use crate::{
     horizontal_separator_empty,
-    update::{
-        install_downloaded_update, LatestReleaseInfo, UpdateDownload, UpdateDownloadStatus,
-    },
+    update::{LatestReleaseInfo, UpdateDownload, UpdateDownloadStatus, install_downloaded_update},
 };
 
 pub fn new_release_window(
@@ -68,8 +66,7 @@ pub fn new_release_window(
                     }
                     UpdateDownloadStatus::Failed { message } => {
                         ui.label(message);
-                        if new_release.download_url.is_some() && ui.button("Try Again").clicked()
-                        {
+                        if new_release.download_url.is_some() && ui.button("Try Again").clicked() {
                             download.start_from_release(new_release);
                         }
                     }

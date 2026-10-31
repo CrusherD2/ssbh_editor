@@ -110,14 +110,7 @@ impl Editor for SkelData {
     ) -> Option<EditorResponse> {
         let save_folder = save_folder(model, &model.model.skels, *open_file_index)?;
         let (name, skel) = get_file_to_edit(&mut model.model.skels, *open_file_index)?;
-        Some(skel_editor(
-            ctx,
-            &save_folder,
-            name,
-            skel,
-            state,
-            dark_mode,
-        ))
+        Some(skel_editor(ctx, &save_folder, name, skel, state, dark_mode))
     }
 
     fn set_changed(response: &EditorResponse, changed: &mut FileChanged, index: usize) {

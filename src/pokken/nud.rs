@@ -1,5 +1,5 @@
 use super::reader::{BinaryReader, Endian};
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -199,15 +199,20 @@ fn read_polygon(
     };
 
     let bone_type = vert_size & 0xF0;
-    if vert_start >= r.len()
-        || poly_start >= r.len()
-        || (bone_type > 0 && ver_add_start >= r.len())
+    if vert_start >= r.len() || poly_start >= r.len() || (bone_type > 0 && ver_add_start >= r.len())
     {
         r.seek(next_polygon_pos);
         return Ok(polygon);
     }
 
-    polygon.vertices = read_vertices(r, vert_start, ver_add_start, vert_count, &polygon, single_bind)?;
+    polygon.vertices = read_vertices(
+        r,
+        vert_start,
+        ver_add_start,
+        vert_count,
+        &polygon,
+        single_bind,
+    )?;
 
     r.seek(poly_start);
     for _ in 0..face_count {
@@ -258,12 +263,7 @@ fn read_uv_data(r: &mut BinaryReader, vertex: &mut NudVertex, polygon: &NudPolyg
             r.read_u8()? as f32 / 255.0,
             r.read_u8()? as f32 / 255.0,
         ]),
-        4 | 8 | 12 => Some([
-            r.read_f16()?,
-            r.read_f16()?,
-            r.read_f16()?,
-            r.read_f16()?,
-        ]),
+        4 | 8 | 12 => Some([r.read_f16()?, r.read_f16()?, r.read_f16()?, r.read_f16()?]),
         _ => None,
     };
 
@@ -280,7 +280,11 @@ fn read_uv_data(r: &mut BinaryReader, vertex: &mut NudVertex, polygon: &NudPolyg
     Ok(())
 }
 
-fn read_vertex_data(r: &mut BinaryReader, vertex: &mut NudVertex, polygon: &NudPolygon) -> Result<()> {
+fn read_vertex_data(
+    r: &mut BinaryReader,
+    vertex: &mut NudVertex,
+    polygon: &NudPolygon,
+) -> Result<()> {
     vertex.position = [r.read_f32()?, r.read_f32()?, r.read_f32()?];
 
     match polygon.normal_type() {
@@ -500,6 +504,9 @@ mod tests {
 
     #[test]
     fn triangles_pass_through() {
-        assert_eq!(convert_to_triangles(&[0, 1, 2, 3, 4, 5], 0x40), vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(
+            convert_to_triangles(&[0, 1, 2, 3, 4, 5], 0x40),
+            vec![0, 1, 2, 3, 4, 5]
+        );
     }
 }

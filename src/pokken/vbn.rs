@@ -1,5 +1,5 @@
 use super::reader::{BinaryReader, Endian};
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::path::Path;
 
 #[derive(Clone, Debug)]

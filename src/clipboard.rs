@@ -77,7 +77,7 @@ fn clipboard_file_path(path: &Path) -> String {
 pub fn copy_gif_file_to_clipboard(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        use clipboard_win::{formats::FileList, Clipboard, Setter};
+        use clipboard_win::{Clipboard, Setter, formats::FileList};
 
         let path_string = clipboard_file_path(path);
         // Keep the clipboard open for the write. Dropping the guard first

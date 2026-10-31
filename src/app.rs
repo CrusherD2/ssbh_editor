@@ -1,7 +1,6 @@
 use crate::{
     AnimationIndex, AnimationSlot, AnimationState, CameraState, FileResult, RenderState,
-    ThrownLinkState,
-    SwingState, Thumbnail,
+    SwingState, ThrownLinkState, Thumbnail,
     app::{
         anim_list::anim_list,
         animation_bar::{AnimationBarAction, display_animation_bar},
@@ -25,7 +24,10 @@ use crate::{
     editors::{
         Editor,
         matl::{matl_editor, preset_editor},
-        nutexb::{combine_lightness, lightness_preview_rgba8, nutexb_viewer, render_settings_with_lightness},
+        nutexb::{
+            combine_lightness, lightness_preview_rgba8, nutexb_viewer,
+            render_settings_with_lightness,
+        },
     },
     load_model,
     log::AppLogger,
@@ -480,6 +482,7 @@ impl SsbhApp {
                     // The model.nuanmb always plays, so assign it automatically.
                     vec![AnimationSlot {
                         is_enabled: true,
+                        visibility_only: false,
                         animation: Some(AnimationIndex {
                             folder_index: self.models.len() + i,
                             anim_index,
@@ -1050,16 +1053,19 @@ impl SsbhApp {
                 )
             })
             .unwrap_or_default();
-        let keyframe_target = self.ui_state.selected_folder_index.and_then(|folder_index| {
-            crate::material_anim::last_enabled_anim(
-                self.animation_state
-                    .animations
-                    .get(folder_index)
-                    .map(|slots| slots.as_slice())
-                    .unwrap_or(&[]),
-                &self.models,
-            )
-        });
+        let keyframe_target = self
+            .ui_state
+            .selected_folder_index
+            .and_then(|folder_index| {
+                crate::material_anim::last_enabled_anim(
+                    self.animation_state
+                        .animations
+                        .get(folder_index)
+                        .map(|slots| slots.as_slice())
+                        .unwrap_or(&[]),
+                    &self.models,
+                )
+            });
         let mut pending_anim_edits = Vec::new();
         let mut save_material_anims = false;
 
@@ -1422,8 +1428,7 @@ impl SsbhApp {
                 if let Some(folder_to_remove) = folder_to_remove {
                     if self.models.get(folder_to_remove).is_some() {
                         self.ui_state.move_tool.on_model_removed(folder_to_remove);
-                        self.thrown_link_state
-                            .on_model_removed(folder_to_remove);
+                        self.thrown_link_state.on_model_removed(folder_to_remove);
                         self.models.remove(folder_to_remove);
                     }
                     self.render_actions
@@ -1753,8 +1758,7 @@ impl SsbhApp {
         let padded = if padded_bytes_per_row == unpadded_bytes_per_row {
             rgba
         } else {
-            let mut padded =
-                vec![0u8; (padded_bytes_per_row * height) as usize];
+            let mut padded = vec![0u8; (padded_bytes_per_row * height) as usize];
             for y in 0..height as usize {
                 let src = y * unpadded_bytes_per_row as usize;
                 let dst = y * padded_bytes_per_row as usize;
@@ -1839,6 +1843,7 @@ impl SsbhApp {
 impl eframe::App for SsbhApp {
     // TODO: split into view and update functions to simplify render updates (elm/mvu).
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        crate::widgets::tick_screen_eyedropper(ui.ctx());
         let current_frame_start = std::time::Instant::now();
         let binding = frame.wgpu_render_state();
         let wgpu_state = binding.as_ref().unwrap();
@@ -2152,10 +2157,9 @@ impl CallbackTrait for ViewportCallback {
             &state.model_render_options,
         );
 
-        let draw_bone_labels =
-            state.model_render_options.draw_bones && self.draw_bone_names;
-        let draw_light_labels = state.model_render_options.draw_lighting_vectors
-            && self.draw_lighting_names;
+        let draw_bone_labels = state.model_render_options.draw_bones && self.draw_bone_names;
+        let draw_light_labels =
+            state.model_render_options.draw_lighting_vectors && self.draw_lighting_names;
         if draw_bone_labels || draw_light_labels {
             let mut labels = Vec::new();
             if draw_bone_labels {

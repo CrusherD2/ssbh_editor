@@ -6,6 +6,8 @@ edition = "2024"
 description = "View, edit, and validate models for Smash Ultimate"
 
 [dependencies]
+prc-rs = "1.6.1"
+swing-reference = { path = "tools/swing-reference" }
 egui = { version = "0.35.0", default-features = false }
 egui_extras = { version = "0.35.0", features = ["svg"] }
 egui-wgpu = "0.35.0"
